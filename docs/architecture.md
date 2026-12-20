@@ -20,6 +20,15 @@ Firebase ileride yalnızca bildirim (FCM) için kullanılabilir.
   örneği (canlı yayın bellek içinde tutulduğu için şimdilik tek örnek).
 - Mobil uygulama veriyi Firestore yerine bu API'den alır ve gönderir.
 
+## Kimlik ve yetki
+
+Ayrıntı: `docs/auth.md`. Kısaca: sakin şifresiz cihaz kaydıyla, yönetici e-posta + şifreyle
+(scrypt özeti) girer; ekip hesabını yalnızca sunucu yöneticisi açar. Yetki rolden değil kişinin
+binayla ilişkisinden doğar (yönettiği bina / oturduğu bina / aktif olaydaki bina). Ekibe dönen
+kişi verisi `TeamPersonView` süzgecinden geçer (isim, telefon, sağlık ayrıntısı yok). Google /
+Apple girişi bağlı değildir; bağlanırsa ID token sunucuda doğrulanır. Üretimde (`BK_ENV=production`)
+demo ve geliştirici girişi açıkken sunucu başlamaz.
+
 ## Deprem algılama
 
 Gerçek bir deprem kaynağı (AFAD vb.) bağlı değildir. Resmi bildirim yalnızca demo ucu

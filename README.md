@@ -39,6 +39,13 @@ API belgesi: http://localhost:8000/docs. Telefon aynı ağdaysa laptopun IP adre
 (`http://LAPTOP-IP:8000`). İlk açılışta veritabanı boşsa sentetik `data/seed.json` yüklenir;
 `POST /demo/reset` demoyu baştan başlatır. Gerçek sırları repoya eklemeyin.
 
+Kimlik: `/v1/auth` (bkz. `docs/auth.md`). Demo için şifresiz giriş istenirse `.env` içinde
+`BK_DEV_AUTH=1` yapın (yalnızca `BK_ENV=development` iken çalışır). Ekip hesabı açmak:
+
+```powershell
+cd backend; ..\.venv\Scripts\python -m app.auth.cli create-user --role rescue_team --email ekip@ornek.test
+```
+
 Testler (algoritma + API):
 
 ```powershell
@@ -50,6 +57,7 @@ Testler (algoritma + API):
 | `backend/app/api/` | Uç noktalar (router'lar) ve WebSocket |
 | `backend/app/services/` | İş kuralları: bina, hane, yoklama, görünürlük |
 | `backend/app/models/` | Yeni veri modeli (Alembic ile kurulur); `tables.py` eski prototip tabloları (geçici) |
+| `backend/app/auth/` | Kimlik doğrulama, roller, bina erişim kuralları, ekip görünümü süzgeci (bkz. `docs/auth.md`) |
 | `backend/app/db/` | Taban, bağlantı, daire kodu özeti |
 | `backend/migrations/` | Alembic migration'ları (bkz. `docs/database.md`) |
 | `backend/app/schemas/requests.py` | Gelen isteklerin doğrulaması (Pydantic) |

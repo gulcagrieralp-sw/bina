@@ -14,6 +14,7 @@ import hashlib
 import hmac
 
 from app.core.codes import normalize_code
+from app.core.keys import derive_key
 
 DIGEST_LEN = 64   # hex SHA-256
 
@@ -22,7 +23,7 @@ def hash_join_code(code: str, secret: str) -> str:
     norm = normalize_code(code)
     if norm is None:
         raise ValueError("Geçersiz daire kodu biçimi")
-    return hmac.new(secret.encode(), norm.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(derive_key(secret, "join-code"), norm.encode(), hashlib.sha256).hexdigest()
 
 
 def verify_join_code(code: str, stored_hash: str | None, secret: str) -> bool:

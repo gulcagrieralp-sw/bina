@@ -63,7 +63,9 @@ modele taşınınca kaldırılacaktır. İki grup aynı veritabanında çakışm
 
 | Tablo | İçerik ve kurallar |
 |---|---|
-| `users` | `role` (resident / building_manager / rescue_team), `auth_method` (device_key / email_link). Sakin: `auth_subject` zorunlu, e-posta yok. Yönetici/ekip: e-posta zorunlu. `email` ve `auth_subject` benzersiz. |
+| `users` | `role` (resident / building_manager / rescue_team), `auth_method` (device_key / email_link / password). Sakin: `auth_subject` zorunlu, e-posta yok. Yönetici/ekip: e-posta zorunlu; şifreli girişte `password_hash` (yalnızca `scrypt$...` özeti) zorunlu. `failed_login_count`, `locked_until`: kaba kuvvet kilidi. `email` ve `auth_subject` benzersiz. (0002) |
+| `auth_sessions` | Oturum: `kind` (device / password / dev), yenileme belirtecinin SHA-256 özeti (`token_hash`, benzersiz), bir önceki özet (yeniden kullanım tespiti), `expires_at`, `revoked_at`. Kullanıcı silinirse silinir. (0002) |
+| `access_logs` | Ekip / yönetici bina erişim kaydı: kim, hangi bina, hangi işlem, ne zaman. Kişisel veri yok; bina ya da kullanıcı silinse de kalır (SET NULL). (0002) |
 | `buildings` | Adres alanları, `address_key`, koordinat (ikisi birlikte ya da hiç; aralık denetimi), `status` (draft / verified / archived), `manager_user_id` (RESTRICT). Doğrulanmış adres tekildir (kısmi benzersiz indeks). Kat ve daire sayısı saklanmaz, sayılır. |
 | `floors` | `floor_number` (0 = zemin, eksi = bodrum, −10…200), `label`. Binada kat numarası benzersiz. |
 | `apartments` | `apartment_number` (bina içinde benzersiz), `position` (katta benzersiz, ≥1), `facade`, `window_view`, `join_code_hash` (64 karakter HMAC özeti, benzersiz; kodun kendisi saklanmaz). `(floor_id, building_id)` bileşik dış anahtarı: daire yalnızca kendi binasının katına bağlanır. **Kat başına daire sayısı serbest.** |

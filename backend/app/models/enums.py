@@ -12,8 +12,15 @@ class UserRole(StrEnum):
 
 
 class AuthMethod(StrEnum):
-    DEVICE_KEY = "device_key"   # sakin: telefonda üretilen anahtar
-    EMAIL_LINK = "email_link"   # yönetici / ekip: e-posta bağlantısı
+    DEVICE_KEY = "device_key"   # sakin: şifresiz, sunucunun verdiği cihaz anahtarı
+    EMAIL_LINK = "email_link"   # e-posta bağlantısı (ileride; şu an kullanılmıyor)
+    PASSWORD = "password"       # yönetici / ekip: e-posta + şifre (scrypt özeti)
+
+
+class SessionKind(StrEnum):
+    DEVICE = "device"       # sakin cihazı
+    PASSWORD = "password"   # e-posta + şifre girişi
+    DEV = "dev"             # yalnızca geliştirme ortamındaki demo girişi
 
 
 class BuildingStatus(StrEnum):
