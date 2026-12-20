@@ -172,3 +172,5 @@ flutter run
 Android emülatörü veya USB hata ayıklaması açık bir Android cihaz gerekir.
 
 
+#   b i n a  
+ 
