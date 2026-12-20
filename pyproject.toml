@@ -1,0 +1,9 @@
+[project]
+name = "bina-karti"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+# backend/ → "app" paketi, kök → "algorithm" paketi
+pythonpath = ["backend", "."]
+testpaths = ["algorithm/tests", "backend/tests"]

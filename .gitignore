@@ -26,3 +26,6 @@ data/*.sqlite*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Yerel HTTPS demo sertifikası (python -m app.core.devcert)
+data/certs/

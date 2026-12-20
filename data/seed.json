@@ -1,4 +1,178 @@
 {
-  "notice": "Yerel demo verisi; sentetik kayıt.",
-  "buildings": []
+  "meta": {
+    "synthetic": true,
+    "description": "SENTETİK VERİ. Tüm bina, kişi, adres ve kodlar uydurmadır. Ana bina komşu ekranı çizimindeki binadır; belgedeki örnek hesabın hanelerini (3K, 4G, 5K, 1G) içerir.",
+    "demo_time": "2026-12-20T04:17:00",
+    "main_building": "B1"
+  },
+  "accounts": [
+    {"id": "acc-admin-1", "email": "yonetici@ornek.test", "role": "admin"},
+    {"id": "acc-admin-2", "email": "yonetici2@ornek.test", "role": "admin"},
+    {"id": "acc-team-1", "email": "ekip@ornek.test", "role": "team", "org": "İtfaiye (demo)"}
+  ],
+  "quake_notices": [
+    {"id": "q-demo", "magnitude": 5.8, "lat": 40.6500, "lng": 30.0500, "minutes_before": 3}
+  ],
+  "buildings": [
+    {
+      "id": "B1", "name": "Çınar Apartmanı", "admin": "acc-admin-1", "status": "verified",
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Ilgın Sk.", "door_no": "No: 12"},
+      "lat": 40.76050, "lng": 30.36550, "floors": 6,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "3+1", "code": "D8RC-AXM4", "bedroom_sides": ["street", "street", "back"], "persons": [
+          {"age": "adult", "nick": "Murat", "room": 1, "resources": ["first_aid"]},
+          {"age": "adult", "nick": "Elif", "room": 1},
+          {"age": "child", "phone": false, "room": 2}
+        ]},
+        {"label": "1G", "floor": 1, "facade": "south", "type": "2+1", "code": "PX74-FPFN", "bedroom_sides": ["back", "back"], "persons": [
+          {"age": "adult", "nick": "Kemal", "room": 1},
+          {"age": "adult", "nick": "Zeynep", "room": 1, "note": "gece vardiyası; telefonu 3 km uzakta"}
+        ]},
+        {"label": "2K", "floor": 2, "facade": "north", "type": "2+1", "code": "WFJK-YWCX", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "elderly", "nick": "Hasan", "room": 1, "needs": ["pet"]},
+          {"age": "elderly", "nick": "Fatma", "room": 1}
+        ]},
+        {"label": "2G", "floor": 2, "facade": "south", "type": "3+1", "code": "YMKC-J935", "bedroom_sides": ["back", "back", "street"], "persons": [
+          {"age": "adult", "nick": "Can", "room": 1, "resources": ["first_aid"]},
+          {"age": "adult", "nick": "Derya", "room": 1},
+          {"age": "child", "phone": false, "room": 2},
+          {"age": "child", "phone": false, "room": 3}
+        ]},
+        {"label": "3K", "floor": 3, "facade": "north", "type": "3+1", "code": "8X6J-QTHF", "bedroom_sides": ["back", "street", "street"], "persons": [
+          {"age": "adult", "nick": "Ahmet", "room": 1},
+          {"age": "adult", "nick": "Selin", "room": 1},
+          {"age": "baby", "phone": false, "room": 1}
+        ]},
+        {"label": "3G", "floor": 3, "facade": "south", "type": "2+1", "code": "27M5-N9HP", "bedroom_sides": ["back", "street"], "persons": [
+          {"age": "adult", "nick": "Gül", "room": 1},
+          {"id": "B1-3G-2", "age": "adult", "nick": "Ece", "room": 2, "note": "öğrenci; hafta içi yurtta"}
+        ]},
+        {"label": "4K", "floor": 4, "facade": "north", "type": "3+1", "code": "RPF6-4RN8", "bedroom_sides": ["street", "back", "back"], "persons": [
+          {"age": "adult", "nick": "Okan", "room": 1},
+          {"age": "adult", "nick": "Nur", "room": 1},
+          {"age": "child", "room": 2}
+        ]},
+        {"label": "4G", "floor": 4, "facade": "south", "type": "2+1", "code": "24MW-5D36", "bedroom_sides": ["back", "street"], "persons": [
+          {"age": "adult", "nick": "Leyla", "room": 1},
+          {"age": "elderly", "phone": false, "needs": ["bedridden"], "room": 2}
+        ]},
+        {"label": "5K", "floor": 5, "facade": "north", "type": "2+1", "code": "7G63-BMSJ", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "adult", "nick": "Burak", "room": 1},
+          {"age": "adult", "nick": "Aslı", "room": 1}
+        ]},
+        {"label": "5G", "floor": 5, "facade": "south", "type": "3+1", "code": "TDJ3-QPVC", "bedroom_sides": ["back", "back", "street"], "persons": [
+          {"age": "adult", "nick": "Emre", "room": 1},
+          {"age": "adult", "nick": "Seda", "room": 1},
+          {"age": "child", "phone": false, "room": 2},
+          {"age": "baby", "phone": false, "room": 1}
+        ]},
+        {"label": "6K", "floor": 6, "facade": "north", "type": "3+1", "code": "3FJV-CC4X", "bedroom_sides": ["street", "back", "street"], "persons": [
+          {"age": "adult", "nick": "Serkan", "room": 1, "resources": ["jack", "crowbar"]},
+          {"age": "adult", "nick": "Melis", "room": 1},
+          {"age": "elderly", "nick": "Ayten", "room": 2, "needs": ["wheelchair"]}
+        ]},
+        {"label": "6G", "floor": 6, "facade": "south", "type": "1+1", "code": "WU23-TQCS", "bedroom_sides": ["back"], "persons": [
+          {"age": "adult", "nick": "Deniz", "room": 1}
+        ]}
+      ]
+    },
+    {
+      "id": "B2", "name": "Lale Apartmanı", "admin": "acc-admin-2", "status": "verified",
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Ilgın Sk.", "door_no": "15"},
+      "lat": 40.76110, "lng": 30.36580, "floors": 2,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "2+1", "code": "HGBD-KVX3", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "adult", "nick": "Tamer", "room": 1, "resources": ["jack", "crowbar"]},
+          {"age": "adult", "nick": "Pınar", "room": 1}
+        ]},
+        {"label": "1G", "floor": 1, "facade": "south", "type": "1+1", "code": "TYCU-AVXD", "bedroom_sides": ["back"], "persons": [
+          {"age": "adult", "nick": "Hakan", "room": 1, "resources": ["first_aid"]}
+        ]},
+        {"label": "2K", "floor": 2, "facade": "north", "type": "2+1", "code": "WEMR-AEAA", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "elderly", "nick": "Sevim", "room": 1}
+        ]},
+        {"label": "2G", "floor": 2, "facade": "south", "type": "2+1", "code": "XMXN-TKTP", "bedroom_sides": ["back", "street"], "persons": [
+          {"age": "adult", "nick": "Berk", "room": 1},
+          {"age": "child", "phone": false, "room": 2}
+        ]}
+      ]
+    },
+    {
+      "id": "B3", "name": "Serdivan Öğrenci Yurdu", "admin": "acc-admin-2", "status": "verified",
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Akçam Cad.", "door_no": "4"},
+      "lat": 40.76180, "lng": 30.36700, "floors": 3,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "4+1", "code": "5SRG-55PR", "bedroom_sides": ["street", "street", "back", "back"], "persons": [
+          {"age": "adult", "nick": "Kaan", "room": 1},
+          {"age": "adult", "nick": "Oğuz", "room": 2}
+        ]},
+        {"label": "2K", "floor": 2, "facade": "north", "type": "4+1", "code": "F7SJ-HWAS", "bedroom_sides": ["street", "street", "back", "back"], "persons": [
+          {"age": "adult", "nick": "İrem", "room": 1, "resources": ["first_aid"]},
+          {"age": "adult", "nick": "Buse", "room": 3}
+        ]},
+        {"label": "3K", "floor": 3, "facade": "north", "type": "4+1", "code": "Z4JX-YVUE", "bedroom_sides": ["street", "street", "back", "back"], "persons": [
+          {"age": "adult", "nick": "Ceren", "room": 1}
+        ]}
+      ]
+    },
+    {
+      "id": "B4", "name": "Defne Apartmanı", "admin": "acc-admin-2", "status": "verified",
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Ilgın Sk.", "door_no": "8"},
+      "lat": 40.76000, "lng": 30.36480, "floors": 3,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "2+1", "code": "GN2Y-YHD4", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "adult", "nick": "Volkan", "room": 1, "resources": ["first_aid", "generator"]}
+        ]},
+        {"label": "2K", "floor": 2, "facade": "north", "type": "2+1", "code": "CKSQ-EYJR", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "adult", "nick": "Esra", "room": 1},
+          {"age": "baby", "phone": false, "room": 1}
+        ]},
+        {"label": "3K", "floor": 3, "facade": "north", "type": "1+1", "code": "2EJZ-WQJ9", "bedroom_sides": ["street"], "persons": [
+          {"age": "elderly", "nick": "Necati", "room": 1}
+        ]}
+      ]
+    },
+    {
+      "id": "B5", "name": "Meşe Sitesi A Blok", "admin": "acc-admin-2", "status": "verified",
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Meşe Sk.", "door_no": "2A"},
+      "lat": 40.75980, "lng": 30.36650, "floors": 2,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "3+1", "code": "NH8V-TQ5X", "bedroom_sides": ["street", "back", "back"], "persons": [
+          {"age": "adult", "nick": "Onur", "room": 1, "resources": ["crowbar"]},
+          {"age": "adult", "nick": "Gizem", "room": 1}
+        ]},
+        {"label": "1G", "floor": 1, "facade": "south", "type": "2+1", "code": "T6A2-GREX", "bedroom_sides": ["back", "street"], "persons": [
+          {"age": "adult", "nick": "Arda", "room": 1}
+        ]},
+        {"label": "2K", "floor": 2, "facade": "north", "type": "2+1", "code": "55K6-FEPV", "bedroom_sides": ["street", "back"], "persons": []},
+        {"label": "2G", "floor": 2, "facade": "south", "type": "2+1", "code": "KGJN-6VGW", "bedroom_sides": ["back", "street"], "persons": [
+          {"age": "elderly", "nick": "Şükrü", "room": 1}
+        ]}
+      ]
+    },
+    {
+      "id": "B6", "name": "Akasya Apartmanı", "admin": "acc-admin-2", "status": "draft", "expires_in_days": 5,
+      "address": {"province": "Sakarya", "district": "Serdivan", "neighborhood": "Kemalpaşa Mah.", "street": "Akasya Sk.", "door_no": "7"},
+      "lat": 40.76150, "lng": 30.36450, "floors": 1,
+      "units": [
+        {"label": "1K", "floor": 1, "facade": "north", "type": "2+1", "code": "PJYK-5JG5", "bedroom_sides": ["street", "back"], "persons": [
+          {"age": "adult", "nick": "Yusuf", "room": 1}
+        ]},
+        {"label": "1G", "floor": 1, "facade": "south", "type": "2+1", "code": "DDHJ-QCAR", "bedroom_sides": ["back", "street"], "persons": []}
+      ]
+    }
+  ],
+  "extra_registrations": [
+    {"person": "B1-3G-2", "unit": "B3-3K", "label": "Yurt", "calendar_weekdays": [0, 1, 2, 3, 4]},
+    {"person": "B1-3G-2", "unit": "B1-3G", "label": "Ev", "calendar_weekdays": [5, 6]}
+  ],
+  "placements": [
+    {"person": "B1-3G-2", "mode": "building", "unit": "B1-3G", "selected_days_before": 2}
+  ],
+  "signals": [
+    {"person": "B1-1G-2", "building": "B1", "kind": "far_300m_60min", "minutes_before": 25},
+    {"person": "B1-3G-2", "building": "B1", "kind": "near_50m_30min", "minutes_before": 10},
+    {"person": "B1-3G-2", "building": "B3", "kind": "far_300m_60min", "minutes_before": 10}
+  ],
+  "guests": []
 }

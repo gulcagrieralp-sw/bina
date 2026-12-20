@@ -21,16 +21,41 @@ Kişi yanıt vermedi diye sistem enkaz altında olduğunu varsaymaz. Her bilgi k
 
 Mobil istemci manifesti ve Android platform dosyaları hazırdır. Flutter SDK gereklidir. Android lisansları henüz kabul edilmediyse Android derlemesi veya cihazda çalıştırma öncesinde `flutter doctor --android-licenses` komutunu kullanıcı çalıştırıp lisansları inceleyerek kabul etmelidir.
 
-Backend bağımlılıkları `requirements.txt` dosyasındadır. Yerel çalıştırma:
+### Backend (FastAPI)
+
+Backend Firebase kullanmaz: FastAPI + SQLAlchemy. Demoda veritabanı laptoptaki SQLite dosyasıdır
+(`data/binakarti.db`), bulutta aynı kod Postgres ile çalışır (`DATABASE_URL`). Ayrıntı:
+`docs/architecture.md`. Tüm komutlar repo kökünden çalıştırılır:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload --app-dir backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+copy .env.example .env
+.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head
+.\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 ```
 
-API dokümantasyonu yerel sunucu çalışırken `/docs` yolunda açılır. Ayar örnekleri `.env.example` dosyasındadır; gerçek sırları repoya eklemeyin.
+API belgesi: http://localhost:8000/docs. Telefon aynı ağdaysa laptopun IP adresiyle bağlanır
+(`http://LAPTOP-IP:8000`). İlk açılışta veritabanı boşsa sentetik `data/seed.json` yüklenir;
+`POST /demo/reset` demoyu baştan başlatır. Gerçek sırları repoya eklemeyin.
+
+Testler (algoritma + API):
+
+```powershell
+.\.venv\Scripts\python -m pytest -q
+```
+
+| Klasör | İçerik |
+|---|---|
+| `backend/app/api/` | Uç noktalar (router'lar) ve WebSocket |
+| `backend/app/services/` | İş kuralları: bina, hane, yoklama, görünürlük |
+| `backend/app/models/` | Yeni veri modeli (Alembic ile kurulur); `tables.py` eski prototip tabloları (geçici) |
+| `backend/app/db/` | Taban, bağlantı, daire kodu özeti |
+| `backend/migrations/` | Alembic migration'ları (bkz. `docs/database.md`) |
+| `backend/app/schemas/requests.py` | Gelen isteklerin doğrulaması (Pydantic) |
+| `backend/app/core/` | Ayarlar, veritabanı bağlantısı, güvenlik, saat, seed |
+| `algorithm/engine/` | A–G algoritmaları (tetikleme, birleştirme, öncelik…); `config.py` eşikleri |
+| `algorithm/models/domain.py` | Algoritmanın ortak tipleri (durumlar, roller) |
 
 ## Kapsam notu
 
