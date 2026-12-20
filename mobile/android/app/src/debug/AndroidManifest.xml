@@ -4,4 +4,7 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Yalnızca geliştirme derlemesi: laptoptaki sunucuya düz http ile bağlanmak için.
+         Gerçek sürümde (release) bu ayar yoktur; sunucu https olmalıdır. -->
+    <application android:usesCleartextTraffic="true"/>
 </manifest>

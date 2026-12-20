@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Bina Kartı sunucusuna bağlanmak için -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="bina_karti"
         android:name="${applicationName}"

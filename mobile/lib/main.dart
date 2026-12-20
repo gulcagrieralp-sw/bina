@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'api/api_client.dart';
+
 void main() {
   runApp(const BinaKartiApp());
 }
@@ -57,9 +59,44 @@ class WelcomeScreen extends StatefulWidget {
   State<WelcomeScreen> createState() => _WelcomeScreenState();
 }
 
+enum _ServerState { connecting, online, offline }
+
 class _WelcomeScreenState extends State<WelcomeScreen> {
   final _codeController = TextEditingController();
   bool _invalidCode = false;
+  _ServerState _server = _ServerState.connecting;
+
+  @override
+  void initState() {
+    super.initState();
+    _connect();
+  }
+
+  // Açılışta sunucuda şifresiz cihaz kaydı (kişisel veri gönderilmez).
+  // Sunucu yoksa uygulama örnek verilerle demo olarak çalışmaya devam eder.
+  Future<void> _connect() async {
+    setState(() => _server = _ServerState.connecting);
+    try {
+      await ApiClient.instance.ensureDevice();
+      if (mounted) setState(() => _server = _ServerState.online);
+    } catch (_) {
+      if (mounted) setState(() => _server = _ServerState.offline);
+    }
+  }
+
+  String get _bannerText => switch (_server) {
+        _ServerState.connecting => 'Sunucuya bağlanılıyor…',
+        _ServerState.online =>
+          'Sunucuya bağlı · Daire kodu doğrulaması henüz demo',
+        _ServerState.offline =>
+          'Sunucuya ulaşılamadı · Örnek verilerle demo (yeniden dene)',
+      };
+
+  IconData get _bannerIcon => switch (_server) {
+        _ServerState.connecting => Icons.sync_rounded,
+        _ServerState.online => Icons.cloud_done_outlined,
+        _ServerState.offline => Icons.cloud_off_outlined,
+      };
 
   @override
   void dispose() {
@@ -85,24 +122,34 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-              color: const Color(0xFFFFE9DE),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.info_outline_rounded,
-                      color: AppColors.signal, size: 18),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Demo sürümü · Örnek veriler kullanılır',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: AppColors.espresso, fontSize: 12),
+            InkWell(
+              onTap: _server == _ServerState.offline ? _connect : null,
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                color: _server == _ServerState.online
+                    ? const Color(0xFFE3F1E6)
+                    : const Color(0xFFFFE9DE),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(_bannerIcon,
+                        color: _server == _ServerState.online
+                            ? AppColors.safe
+                            : AppColors.signal,
+                        size: 18),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _bannerText,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: AppColors.espresso, fontSize: 12),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             Padding(
@@ -469,25 +516,20 @@ class ManagerAccessScreen extends StatefulWidget {
 }
 
 class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
-  final _email = TextEditingController();
-  final _formKey = GlobalKey<FormState>();
-
-  @override
-  void dispose() {
-    _email.dispose();
-    super.dispose();
-  }
-
-  void _continue(String method) {
-    if (method == 'E-posta' && !_formKey.currentState!.validate()) return;
+  // Google / Apple girişi sunucuda henüz yok (bkz. docs/auth.md, "Entegrasyon
+  // sınırı"). Gerçek giriş: e-posta + şifre (ManagerLoginScreen).
+  void _notConnected(String method) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-          content:
-              Text('$method demo girişi · Hesap doğrulaması bağlı değil.')),
+          content: Text(
+              '$method ile giriş henüz bağlı değil. E-posta ve şifreyle devam edin.')),
     );
+  }
+
+  void _openEmailLogin() {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const BuildingLocationScreen()),
+      MaterialPageRoute(builder: (_) => const ManagerLoginScreen()),
     );
   }
 
@@ -539,18 +581,16 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
                 borderRadius: BorderRadius.circular(17),
                 border: Border.all(color: const Color(0xFFD8D0C3)),
               ),
-              child: Form(
-                key: _formKey,
-                child: Column(children: [
+              child: Column(children: [
                   OutlinedButton.icon(
-                    onPressed: () => _continue('Google'),
+                    onPressed: () => _notConnected('Google'),
                     icon: const Icon(Icons.g_mobiledata_rounded, size: 27),
                     label: const Text('Google hesabıyla devam et'),
                     style: _socialStyle(),
                   ),
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
-                    onPressed: () => _continue('Apple'),
+                    onPressed: () => _notConnected('Apple'),
                     icon: const Icon(Icons.apple_rounded, size: 21),
                     label: const Text('Apple hesabıyla devam et'),
                     style: _socialStyle(),
@@ -566,36 +606,13 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
                     Expanded(child: Divider(color: Color(0xFFD3CABB))),
                   ]),
                   const SizedBox(height: 16),
-                  const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('E-posta adresin',
-                          style: TextStyle(
-                              color: AppColors.espresso,
-                              fontWeight: FontWeight.w600))),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      hintText: 'ad@ornek.com',
-                      prefixIcon: Icon(Icons.mail_outline_rounded),
-                      filled: true,
-                      fillColor: AppColors.background,
-                    ),
-                    validator: (value) => value != null &&
-                            RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                                .hasMatch(value.trim())
-                        ? null
-                        : 'Geçerli bir e-posta adresi gir.',
-                  ),
-                  const SizedBox(height: 11),
                   SizedBox(
                     width: double.infinity,
                     height: 50,
                     child: FilledButton.icon(
-                      onPressed: () => _continue('E-posta'),
-                      icon: const Icon(Icons.arrow_forward_rounded),
-                      label: const Text('Bağlantı gönder'),
+                      onPressed: _openEmailLogin,
+                      icon: const Icon(Icons.mail_outline_rounded),
+                      label: const Text('E-posta ve şifreyle devam et'),
                       style: FilledButton.styleFrom(
                           backgroundColor: AppColors.espresso,
                           foregroundColor: Colors.white),
@@ -605,11 +622,10 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
                   const Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                          'Şifre yok; e-postana gelen bağlantıyla girersin.',
+                          'Hesabın yoksa aynı ekrandan oluşturabilirsin.',
                           style:
                               TextStyle(color: AppColors.muted, fontSize: 11))),
                 ]),
-              ),
             ),
             const SizedBox(height: 14),
             Container(
@@ -644,7 +660,7 @@ class _ManagerAccessScreenState extends State<ManagerAccessScreen> {
             ),
             const SizedBox(height: 12),
             const Center(
-                child: Text('Demo · Giriş ve e-posta bağlantısı bağlı değil',
+                child: Text('Google ve Apple ile giriş henüz bağlı değil',
                     style: TextStyle(color: AppColors.muted, fontSize: 10))),
           ],
         ),
@@ -1914,13 +1930,78 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
     super.dispose();
   }
 
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+  String? _serverError;
 
-    // Demo akışı: gerçek hesap doğrulaması Firebase aşamasında eklenecek.
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() {
+      loading = true;
+      _serverError = null;
+    });
+    final api = ApiClient.instance;
+    try {
+      final user = isRegister
+          ? await api.registerManager(
+              email: _emailController.text,
+              password: _passwordController.text,
+              displayName: _nameController.text,
+            )
+          : await api.login(
+              email: _emailController.text,
+              password: _passwordController.text,
+            );
+      if (!mounted) return;
+      _passwordController.clear();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(isRegister
+              ? 'Hesap oluşturuldu: ${user.email}'
+              : 'Giriş yapıldı: ${user.email}')));
+      _goToSetup();
+    } on ApiOffline {
+      if (mounted) _offerOfflineDemo();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _serverError = e.message);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  void _goToSetup() {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const BuildingCreateScreen()),
+      MaterialPageRoute(builder: (_) => const BuildingLocationScreen()),
+    );
+  }
+
+  // Sunucu kapalıyken demo sunumu durmasın: kullanıcıya açıkça sorulur,
+  // bu yolda hiçbir hesap doğrulanmaz.
+  void _offerOfflineDemo() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('Sunucuya ulaşılamadı',
+            style: TextStyle(color: AppColors.espresso)),
+        content: Text(
+          'Adres: ${ApiClient.instance.baseUrl}\n\n'
+          'Sunucu çalışıyor mu ve telefon aynı ağda mı? '
+          'İstersen hesap doğrulanmadan örnek verilerle devam edebilirsin.',
+          style: const TextStyle(color: AppColors.muted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Tamam'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _goToSetup();
+            },
+            child: const Text('Demo ile devam et'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1934,8 +2015,8 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
           style: TextStyle(color: Colors.white),
         ),
         content: const Text(
-          'Şifre yenileme özelliği Firebase bağlantısıyla '
-          'aktif edilecektir.',
+          'Şifre yenileme henüz yok. Bina Kartı ekibine ulaşın; '
+          'hesabınız sunucu yöneticisi tarafından yeniden açılabilir.',
           style: TextStyle(color: AppColors.muted),
         ),
         actions: [
@@ -2131,15 +2212,38 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
                         borderRadius: BorderRadius.circular(15),
                       ),
                     ),
-                    child: Text(
-                      isRegister ? 'Hesap Oluştur' : 'Giriş Yap',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    child: loading
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2.4, color: Colors.white),
+                          )
+                        : Text(
+                            isRegister ? 'Hesap Oluştur' : 'Giriş Yap',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                   ),
                 ),
+
+                if (_serverError != null) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(Icons.error_outline,
+                          color: AppColors.help, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(_serverError!,
+                            style: const TextStyle(
+                                color: AppColors.help, fontSize: 13)),
+                      ),
+                    ],
+                  ),
+                ],
 
                 const SizedBox(height: 25),
 
@@ -2162,6 +2266,7 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
                       onPressed: () {
                         setState(() {
                           isRegister = !isRegister;
+                          _serverError = null;
                         });
                       },
                       child: Text(
