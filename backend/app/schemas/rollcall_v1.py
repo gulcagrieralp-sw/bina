@@ -57,7 +57,8 @@ class DispatchOut(BaseModel):
     provider: str
     status: Literal["not_configured", "no_recipients", "dev_logged", "sent", "partial",
                     "failed"]
-    recipient_count: int
+    recipient_count: int      # hedeflenen cihaz (kayıtlı bildirim belirteci) sayısı
+    user_count: int           # binada hesabı olan sakin sayısı
     delivered_count: int
     failed_count: int
     error: str | None = None
@@ -72,6 +73,14 @@ class ActiveEventOut(BaseModel):
     event: EventOut | None
 
 
+class LocationIn(In):
+    """Telefonun konumu. Yalnızca kişi "konumumla gönder" seçerse gelir."""
+
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
+
+
 class CheckInIn(In):
     """Kişinin kendi adına ya da yetkili olduğu hane üyesi adına bildirim."""
 
@@ -83,6 +92,8 @@ class CheckInIn(In):
     reporter_self_status: ReportableStatus | None = None
     reported_at: datetime | None = Field(
         default=None, description="Telefondaki an (çevrimdışı bildirim için); yoksa sunucu saati")
+    location: LocationIn | None = Field(
+        default=None, description="İsteğe bağlı: kişi 'konumumla gönder' seçtiyse")
 
 
 class NeighborStatementIn(In):
@@ -108,6 +119,7 @@ class CheckInOut(BaseModel):
     reported_by_me: bool
     note: str | None = None
     reporter_self_status: str | None = None
+    location_shared: bool = False
     reported_at: datetime
     received_at: datetime
 
@@ -153,6 +165,42 @@ class ApartmentRollCall(BaseModel):
     neighbor_statement: NeighborStatementSummary | None = None
     # Yalnızca ekip görünümünde: kişi başına TeamPersonView satırları
     team_people: list[dict] | None = None
+
+
+class MapPoint(BaseModel):
+    """Haritada bir kişi. İsim, telefon, sağlık bilgisi yok.
+
+    - location_source "shared": kişi bildirimi "konumumla" gönderdi; nokta o an telefonun yeri.
+    - location_source "building": konum paylaşılmadı; nokta binanın kayıtlı konumu.
+    """
+
+    status: ShownStatus
+    source: ShownSource | None = None
+    verified: bool
+    latitude: float
+    longitude: float
+    accuracy_m: float | None = None
+    location_source: Literal["shared", "building"]
+    apartment_number: str
+    floor_number: int
+    last_update_at: datetime | None = None
+
+
+class BuildingPoint(BaseModel):
+    id: str
+    name: str
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class RollCallMapOut(BaseModel):
+    event: EventOut | None
+    building: BuildingPoint
+    danger_after_minutes: int
+    summary: Counts
+    points: list[MapPoint]
+    # Konumu bilinmeyen (paylaşılmamış ve binanın konumu kayıtlı değil) kişi sayısı
+    unplaced: int
 
 
 class RollCallOut(BaseModel):

@@ -94,12 +94,23 @@ Uygulanmış ve testli (`/v1`; ayrıntı `docs/api.md`):
   - Olay açılınca bildirim denenir ve sonucu kaydedilir.
   - Aynı tetikleme ikinci kez olay açmaz.
   - Sağlayıcıların gerçek durumu `GET /v1/system/integrations` ile okunur.
+- **Demo akışı uçtan uca sunucuya bağlı** (adımlar: `docs/demo.md`): yönetici binayı GPS
+  konumuyla kurar, kodlar sunucuda üretilir; sakin kodla ve adıyla katılır; yönetici "Demo
+  deprem" başlatır (simülasyon, gerçek algılama değil); sakinin telefonu birkaç saniye içinde
+  alarm çalar ve afet moduna geçer; "Güvendeyim" / "Tehlikedeyim · yardım lazım" isteğe bağlı
+  konumla sunucuya gider; yönetici gerçek harita (OpenStreetMap) üzerinde isimsiz ısı haritası
+  görür (`GET /v1/buildings/{id}/roll-call/map`).
+- **Telefona sesli yoklama bildirimi (FCM):** cihaz belirteci kaydı (`PUT /v1/me/push-token`),
+  FCM HTTP v1 gönderici (`BK_PUSH_PROVIDER=fcm`), Android'de alarm sesli bildirim kanalı ve
+  bildirime dokununca deprem modu ekranı. **Firebase projesi ve anahtarı henüz yok**; kurulana
+  kadar telefona uzaktan bildirim gitmez. Kurulum: `docs/push.md`.
 
 Uygulanmamış (bağlıymış gibi gösterilmemeli):
 - **Gerçek deprem algılama:** AFAD / Kandilli akışı yok. Olay yalnızca elle (ya da geliştirmede
   simüle) başlar.
-- **Push bildirimi:** FCM yok, telefona bildirim gitmez. Varsayılan sağlayıcı `none`; her
-  deneme `not_configured` olarak kaydedilir. Cihaz push belirteci kaydı ve yeniden deneme de yok.
+- **Push bildirimi:** Kod hazır ama Firebase projesi yapılandırılmadı; varsayılan sağlayıcı
+  `none` ve her deneme `not_configured` kaydedilir. Gerçek Firebase ile uçtan uca henüz
+  denenmedi. iOS, arka planda gönderim ve yeniden deneme yok.
 - **Diğer:** sağlık bilgisi ve onay uçları, toplanma alanları, canlı yayının (WebSocket) yeni
   `/v1` uçlarına bağlanması.
 - **Eski prototip uçları:** `/v1` olmayan yollar (ör. `/buildings/{id}/state`, `/demo/*`) eski
@@ -138,7 +149,9 @@ Bu ekranlar henüz sunucuya bağlı değildir (backend'de karşılık gelen `/v1
 
 8. Sakin yoklama — “Durumumu bildir” CTA’sı ve alt menüdeki Yoklama buraya açılır. Güvendeyim, yardıma ihtiyacım var ve binada değilim seçenekleri ile isteğe bağlı yardım açıklaması bulunur. Bildirim yalnızca ekranda demo olarak tutulur; API/çevrimdışı kuyruk bağlantısı yoktur.
 
-9. Binalarım — alt menüden açılır; örnek bina/daire kartı ve katılım kodu girme arayüzü bulunur. Kod doğrulaması ve bina verisi bağlantısı henüz yoktur.
+9. Binalarım — sunucuya bağlı: bağlı olunan haneler `GET /v1/me/households` ile listelenir, katılım kodu `POST /v1/join` ile sunucuda doğrulanır. Sunucuya ulaşılamazsa örnek kart "örnek" etiketiyle gösterilir ve kod girilemez. "Deprem yoklaması bildirimi" kartı telefonun bildirim durumunu dürüstçe gösterir; "Sesi dene" yalnızca yerel bir deneme bildirimidir (sunucudan gelmez).
+
+Karşılama ekranındaki "Dairenin kodu" alanı da kodu sunucuda doğrular; yanlış ya da süresi dolmuş kodda sunucunun mesajı gösterilir. Sunucuya ulaşılamazsa kod doğrulanmadan örnek verilerle demo akışına geçilir ve bu açıkça söylenir.
 
 
 

@@ -26,7 +26,10 @@ class NotificationDispatch(UUIDPk, Timestamps, Base):
     template: Mapped[str] = mapped_column(String(50))     # örn. rollcall_started_v1
     provider: Mapped[str] = mapped_column(String(30))     # none | log | (ileride fcm)
     status: Mapped[DispatchStatus] = mapped_column(str_enum(DispatchStatus, "dispatch_status"))
+    # recipient_count: bildirim hedeflenen CİHAZ sayısı (etkin push belirteci). user_count:
+    # binada hesabı olan sakin sayısı (cihaz kaydı olmayanlara bildirim gidemez). (0006)
     recipient_count: Mapped[int] = mapped_column(Integer)
+    user_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     delivered_count: Mapped[int] = mapped_column(Integer, default=0)
     failed_count: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(String(200))

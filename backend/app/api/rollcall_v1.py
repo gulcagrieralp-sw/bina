@@ -131,6 +131,7 @@ def _out(c: CheckIn, me_id: str) -> sc.CheckInOut:
         source=c.reporter_role.value, verified=c.reporter_role in TRUSTED,
         reported_by_me=c.reporter_user_id == me_id, note=c.note,
         reporter_self_status=c.reporter_self_status.value if c.reporter_self_status else None,
+        location_shared=c.latitude is not None,
         reported_at=c.reported_at, received_at=c.received_at)
 
 
@@ -181,7 +182,10 @@ def submit_check_in(building_id: str, data: sc.CheckInIn, response: Response,
                 reporter_self_status=(ReportedStatus(data.reporter_self_status)
                                       if data.reporter_self_status else None),
                 reported_at=_reported_at(data.reported_at, ev, now), received_at=now,
-                created_at=now, updated_at=now)
+                created_at=now, updated_at=now,
+                latitude=data.location.latitude if data.location else None,
+                longitude=data.location.longitude if data.location else None,
+                location_accuracy_m=data.location.accuracy_m if data.location else None)
     s.add(c)
     s.commit()
     return _out(c, ctx.user.id)
@@ -232,6 +236,8 @@ class PersonState:
     verified: bool = False
     last_update_at: datetime | None = None
     note: str | None = None
+    # Son güvenilir bildirimle paylaşılan konum (lat, lng, doğruluk m); yoksa None
+    location: tuple[float, float, float | None] | None = None
 
 
 @dataclass
@@ -295,6 +301,8 @@ def compute(s: Session, building_id: str, ev: Event | None, now: datetime,
             p.status, p.source = c.reported_status.value, c.reporter_role.value
             p.verified = c.reporter_role in TRUSTED
             p.last_update_at, p.note = c.reported_at, c.note
+            if c.latitude is not None and c.longitude is not None:
+                p.location = (c.latitude, c.longitude, c.location_accuracy_m)
         elif overdue:   # süre doldu, hiçbir bilgi yok → otomatik "tehlikede" (kaydedilmez)
             p.status, p.source = "danger", "system"
     return apts
@@ -353,6 +361,44 @@ def roll_call(building_id: str, grant: Grant = Depends(building_permission(Actio
                             last_update_at=p.last_update_at, note=p.note)
             for p in all_people if p.member.household_id in mine]
     return out
+
+
+# --- harita --------------------------------------------------------------------------
+
+@router.get("/buildings/{building_id}/roll-call/map", response_model=sc.RollCallMapOut,
+            summary="Yoklama haritası (yönetici / ekip): kişi noktaları, isimsiz")
+def roll_call_map(building_id: str,
+                  grant: Grant = Depends(building_permission(Action.STATUS_VIEW)),
+                  s: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    """Her kişi için bir nokta: paylaştıysa bildirimdeki konum, yoksa binanın konumu.
+
+    Sakinler göremez (başkalarının konumu). İsim, telefon, sağlık bilgisi dönmez."""
+    if grant.view == View.RESIDENT:
+        raise HTTPException(403, "Harita yalnızca bina yöneticisi ve yetkili ekip içindir.")
+    now, ev, b = auth_now(), grant.event, grant.building
+    apts = compute(s, b.id, ev, now, settings.rollcall_danger_minutes)
+    points, unplaced, everyone = [], 0, []
+    for a in apts.values():
+        for p in a.people:
+            everyone.append(p)
+            if p.location is not None:
+                lat, lng, acc, src = *p.location, "shared"
+            elif b.latitude is not None and b.longitude is not None:
+                lat, lng, acc, src = b.latitude, b.longitude, None, "building"
+            else:
+                unplaced += 1
+                continue
+            points.append(sc.MapPoint(
+                status=p.status, source=p.source, verified=p.verified, latitude=lat,
+                longitude=lng, accuracy_m=acc, location_source=src,
+                apartment_number=a.apartment.apartment_number,
+                floor_number=a.floor.floor_number, last_update_at=p.last_update_at))
+    return sc.RollCallMapOut(
+        event=sc.EventOut.model_validate(ev) if ev else None,
+        building=sc.BuildingPoint(id=b.id, name=b.name, latitude=b.latitude,
+                                  longitude=b.longitude),
+        danger_after_minutes=settings.rollcall_danger_minutes, summary=_counts(everyone),
+        points=points, unplaced=unplaced)
 
 
 # --- geçmiş --------------------------------------------------------------------------

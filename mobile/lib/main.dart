@@ -1,12 +1,78 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'package:flutter_map/flutter_map.dart';
+
 import 'api/api_client.dart';
+import 'demo/geo.dart';
+import 'demo/live_map_screen.dart';
+import 'demo/rollcall_watcher.dart';
+import 'push/push_service.dart';
+
+final appNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const BinaKartiApp());
+  // Bildirim kanalı + (yapılandırıldıysa) Firebase belirteci. Açılışı bekletmez.
+  final push = PushService.instance;
+  push.opened.listen(_openRollcallFromNotification);
+  unawaited(push.start().then((_) {
+    final d = push.launchData;
+    push.launchData = null;
+    if (d != null) _openRollcallFromNotification(d);
+  }));
+  // Binada yoklama başladı mı? (FCM olmadan da çalışır; uygulama açıkken.)
+  final watcher = RollcallWatcher.instance;
+  watcher.started.listen((_) => _openDisasterMode());
+  watcher.start();
+}
+
+/// Yoklama bildirimine dokunulunca deprem modu (durum bildirme) ekranını açar.
+/// Bildirim verisinde kişisel bilgi yoktur; yalnızca olay ve bina kimliği.
+void _openRollcallFromNotification(Map<String, String> data) {
+  if (data['type'] != 'rollcall_started') return;
+  _openDisasterMode();
+}
+
+/// Afet moduna geç: deprem modu ekranı zaten açıksa ikincisini açma.
+void _openDisasterMode() {
+  final nav = appNavigatorKey.currentState;
+  if (nav == null || EarthquakeModeScreen.isOpen) return;
+  nav.push(MaterialPageRoute(builder: (_) => const EarthquakeModeScreen()));
+}
+
+/// Katılırken adı sorar (yoklamada ve hanede görünür; ekip özetine girmez).
+Future<String?> askDisplayName(BuildContext context) {
+  final c = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Adın ne?'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(
+          controller: c,
+          autofocus: true,
+          maxLength: 30,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(hintText: 'Örn. Ayşe'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        const Text(
+            'Yalnızca hanen ve bina yöneticin görür. Kurtarma ekibi özetine ad gitmez.',
+            style: TextStyle(fontSize: 12, color: AppColors.muted)),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Vazgeç')),
+        FilledButton(
+            onPressed: () => Navigator.pop(ctx, c.text.trim()),
+            child: const Text('Katıl')),
+      ],
+    ),
+  );
 }
 
 // RENK PALETİ
@@ -32,6 +98,7 @@ class BinaKartiApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: appNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'Bina Kartı',
       theme: ThemeData(
@@ -64,6 +131,8 @@ enum _ServerState { connecting, online, offline }
 class _WelcomeScreenState extends State<WelcomeScreen> {
   final _codeController = TextEditingController();
   bool _invalidCode = false;
+  bool _joining = false;
+  String? _joinError; // sunucunun mesajı (ör. "Kod geçersiz ya da süresi dolmuş.")
   _ServerState _server = _ServerState.connecting;
 
   @override
@@ -78,6 +147,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     setState(() => _server = _ServerState.connecting);
     try {
       await ApiClient.instance.ensureDevice();
+      unawaited(PushService.instance.retryRegister());
       if (mounted) setState(() => _server = _ServerState.online);
     } catch (_) {
       if (mounted) setState(() => _server = _ServerState.offline);
@@ -86,8 +156,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
 
   String get _bannerText => switch (_server) {
         _ServerState.connecting => 'Sunucuya bağlanılıyor…',
-        _ServerState.online =>
-          'Sunucuya bağlı · Daire kodu doğrulaması henüz demo',
+        _ServerState.online => 'Sunucuya bağlı · Daire kodu sunucuda doğrulanır',
         _ServerState.offline =>
           'Sunucuya ulaşılamadı · Örnek verilerle demo (yeniden dene)',
       };
@@ -104,11 +173,56 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     super.dispose();
   }
 
-  void _joinApartment() {
-    if (_codeController.text.trim().length != 8) {
+  // Çevrimiçiyken kod sunucuda doğrulanır (POST /v1/join). Sunucuya
+  // ulaşılamıyorsa kod DOĞRULANMADAN örnek verilerle demo akışına geçilir ve
+  // bu kullanıcıya açıkça söylenir.
+  Future<void> _joinApartment() async {
+    final code = normalizeJoinCode(_codeController.text);
+    if (code.length != 8) {
       setState(() => _invalidCode = true);
       return;
     }
+    if (_server != _ServerState.online) {
+      _continueOffline();
+      return;
+    }
+    final name = await askDisplayName(context);
+    if (name == null || !mounted) return;
+    setState(() {
+      _joining = true;
+      _joinError = null;
+    });
+    try {
+      final h = await ApiClient.instance
+          .joinApartment(code, displayName: name.isEmpty ? null : name);
+      if (!mounted) return;
+      RollcallWatcher.instance.refreshHouseholds();
+      unawaited(PushService.instance.retryRegister());
+      _codeController.clear();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Kod doğrulandı: ${h.buildingName} · '
+            'Daire ${h.apartmentNumber} (${h.floorText})'),
+      ));
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const PrivacyConsentScreen()),
+      );
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _joinError = e.message);
+    } on ApiOffline {
+      if (!mounted) return;
+      setState(() => _server = _ServerState.offline);
+      _continueOffline();
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
+  }
+
+  void _continueOffline() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Sunucuya ulaşılamadı: kod doğrulanmadı. '
+          'Örnek verilerle demo olarak devam ediliyor.'),
+    ));
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const PrivacyConsentScreen()),
@@ -210,8 +324,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                               fontSize: 21,
                               letterSpacing: 4,
                               fontWeight: FontWeight.w600),
-                          onChanged: (_) =>
-                              setState(() => _invalidCode = false),
+                          onChanged: (_) => setState(() {
+                            _invalidCode = false;
+                            _joinError = null;
+                          }),
                           decoration: InputDecoration(
                             counterText: '',
                             hintText: 'AB12CD34',
@@ -238,16 +354,34 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                                 style: TextStyle(
                                     color: AppColors.missing, fontSize: 12)),
                           ),
+                        if (_joinError != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 5),
+                            child: Text(_joinError!,
+                                style: const TextStyle(
+                                    color: AppColors.missing, fontSize: 12)),
+                          ),
                         const SizedBox(height: 10),
                         SizedBox(
                           width: double.infinity,
                           height: 52,
                           child: FilledButton.icon(
-                            onPressed: _codeController.text.trim().length == 8
+                            onPressed: !_joining &&
+                                    normalizeJoinCode(_codeController.text)
+                                            .length ==
+                                        8
                                 ? _joinApartment
                                 : null,
-                            icon: const Icon(Icons.arrow_forward_rounded),
-                            label: const Text('Daireme katıl'),
+                            icon: _joining
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.white))
+                                : const Icon(Icons.arrow_forward_rounded),
+                            label: Text(_joining
+                                ? 'Kod kontrol ediliyor…'
+                                : 'Daireme katıl'),
                             style: FilledButton.styleFrom(
                               backgroundColor: AppColors.espresso,
                               foregroundColor: Colors.white,
@@ -266,10 +400,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                                   color: AppColors.muted, fontSize: 11)),
                         ),
                         const SizedBox(height: 4),
-                        const Center(
+                        Center(
                           child: Text(
-                              'Kod doğrulaması demo sürümünde simüle edilir.',
-                              style: TextStyle(
+                              _server == _ServerState.online
+                                  ? 'Kod sunucuda doğrulanır; yanlış kodla katılınamaz.'
+                                  : 'Sunucu yokken kod doğrulanamaz; örnek verilerle demo.',
+                              style: const TextStyle(
                                   color: AppColors.muted, fontSize: 9)),
                         ),
                       ],
@@ -709,10 +845,37 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
   final _district = TextEditingController(text: 'Serdivan');
   final _street = TextEditingController(text: 'Gül Sk.');
   final _door = TextEditingController(text: '12');
-  bool _locationSelected = true;
+  final _province = TextEditingController(text: 'Sakarya');
+  GeoFix? _fix; // binanın konumu (telefonun GPS'i)
+  String? _fixError;
+  bool _locating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _locate();
+  }
+
+  // Yönetici binanın önündeyken telefonun konumu binanın konumu olarak kaydedilir.
+  // Harita ve ısı haritası bu noktayı kullanır.
+  Future<void> _locate() async {
+    setState(() {
+      _locating = true;
+      _fixError = null;
+    });
+    try {
+      final f = await currentFix();
+      if (mounted) setState(() => _fix = f);
+    } on GeoError catch (e) {
+      if (mounted) setState(() => _fixError = e.message);
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
 
   @override
   void dispose() {
+    _province.dispose();
     _neighborhood.dispose();
     _district.dispose();
     _street.dispose();
@@ -721,8 +884,9 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
   }
 
   void _next() {
-    if ([_neighborhood, _district, _street, _door]
-        .any((controller) => controller.text.trim().isEmpty)) {
+    if ([_province, _neighborhood, _district, _street, _door]
+        .any((controller) => controller.text.trim().length < 2 && controller != _door) ||
+        _door.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Adres alanlarını tamamla.')));
       return;
@@ -735,6 +899,16 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
           buildingName: buildingName,
           address:
               '${_neighborhood.text.trim()} Mh., ${_district.text.trim()} · ${_street.text.trim()} No ${_door.text.trim()}',
+          draft: BuildingDraft(
+            name: buildingName,
+            province: _province.text.trim(),
+            district: _district.text.trim(),
+            neighborhood: _neighborhood.text.trim(),
+            street: _street.text.trim(),
+            doorNo: _door.text.trim(),
+            latitude: _fix?.latitude,
+            longitude: _fix?.longitude,
+          ),
         ),
       ),
     );
@@ -767,7 +941,17 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
                 decoration: const BoxDecoration(color: Color(0xFFE8E1D4)),
                 child: Stack(children: [
                   Positioned.fill(
-                      child: CustomPaint(painter: _MapSketchPainter())),
+                      child: _fix == null
+                          ? CustomPaint(painter: _MapSketchPainter())
+                          : FlutterMap(
+                              key: ValueKey(_fix),
+                              options: MapOptions(
+                                  initialCenter: _fix!.latLng,
+                                  initialZoom: 17,
+                                  interactionOptions: const InteractionOptions(
+                                      flags: InteractiveFlag.none)),
+                              children: [...osmLayers(), osmAttribution()],
+                            )),
                   Align(
                       child: Icon(Icons.location_on_rounded,
                           color: AppColors.signal,
@@ -784,14 +968,15 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
                     right: 0,
                     child: Center(
                       child: OutlinedButton.icon(
-                        onPressed: () => setState(
-                            () => _locationSelected = !_locationSelected),
-                        icon: Icon(_locationSelected
+                        onPressed: _locating ? null : _locate,
+                        icon: Icon(_fix != null
                             ? Icons.my_location_rounded
                             : Icons.location_searching_rounded),
-                        label: Text(_locationSelected
-                            ? 'Konum seçildi · değiştir'
-                            : 'Konumumu kullan'),
+                        label: Text(_locating
+                            ? 'Konum alınıyor…'
+                            : _fix != null
+                                ? 'Binanın konumu alındı · yenile'
+                                : (_fixError ?? 'Konumumu kullan')),
                         style: OutlinedButton.styleFrom(
                             backgroundColor: AppColors.background,
                             foregroundColor: AppColors.espresso,
@@ -804,10 +989,12 @@ class _BuildingLocationScreenState extends State<BuildingLocationScreen> {
             ),
             const SizedBox(height: 14),
             Row(children: [
-              Expanded(child: _addressField('Mahalle', _neighborhood)),
+              Expanded(child: _addressField('İl', _province)),
               const SizedBox(width: 11),
               Expanded(child: _addressField('İlçe', _district)),
             ]),
+            const SizedBox(height: 12),
+            _addressField('Mahalle', _neighborhood),
             const SizedBox(height: 12),
             Row(children: [
               Expanded(child: _addressField('Sokak', _street)),
@@ -963,6 +1150,48 @@ class _SetupProgress extends StatelessWidget {
             if (index < labels.length - 1) const SizedBox(width: 7),
           ]);
         }));
+  }
+}
+
+/// Yöneticinin girdiği bina bilgisi; sunucuda bina oluşturmak için (POST /v1/buildings).
+class BuildingDraft {
+  const BuildingDraft({
+    required this.name,
+    required this.province,
+    required this.district,
+    required this.neighborhood,
+    required this.street,
+    required this.doorNo,
+    this.latitude,
+    this.longitude,
+  });
+  final String name, province, district, neighborhood, street, doorNo;
+  final double? latitude, longitude;
+
+  Map<String, dynamic> toJson(List<ApartmentUnit> units) {
+    final byFloor = <int, List<ApartmentUnit>>{};
+    for (final u in units) {
+      byFloor.putIfAbsent(u.floor, () => []).add(u);
+    }
+    final floors = byFloor.keys.toList()..sort();
+    return {
+      'name': name,
+      'province': province,
+      'district': district,
+      'neighborhood': neighborhood,
+      'street': street,
+      'door_no': doorNo,
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+      'floors': [
+        for (final f in floors)
+          {
+            'floor_number': f,
+            'apartment_count': byFloor[f]!.length,
+            'apartment_numbers': [for (final u in byFloor[f]!) '${u.number}'],
+          }
+      ],
+    };
   }
 }
 
@@ -1137,8 +1366,9 @@ class _BuildingFloorConfigScreenState extends State<BuildingFloorConfigScreen> {
 class BuildingSketchScreen extends StatefulWidget {
   final String buildingName;
   final String address;
+  final BuildingDraft? draft; // sunucuda oluşturmak için adres + konum
   const BuildingSketchScreen(
-      {super.key, required this.buildingName, required this.address});
+      {super.key, required this.buildingName, required this.address, this.draft});
 
   @override
   State<BuildingSketchScreen> createState() => _BuildingSketchScreenState();
@@ -1181,6 +1411,64 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
 
   ApartmentUnit get _selected => _apartments
       .firstWhere((apartment) => apartment.number == _selectedApartmentNumber);
+
+  bool _saving = false;
+
+  // Bina sunucuda oluşturulur, kodlar sunucuda üretilir (yanlış kodla katılınamaz).
+  // Sunucuya ulaşılamazsa ya da yönetici girişi yoksa kodlar yalnızca bu telefonda
+  // üretilir ve bunun demo olduğu açıkça söylenir.
+  Future<void> _saveAndIssueCodes() async {
+    final draft = widget.draft;
+    String? buildingId;
+    final aptIds = <String, String>{};
+    if (draft != null) {
+      setState(() => _saving = true);
+      try {
+        final api = ApiClient.instance;
+        final b = await api.createBuilding(draft.toJson(_apartments));
+        buildingId = b['id'] as String;
+        for (final f in b['floors'] as List) {
+          for (final a in (f as Map<String, dynamic>)['apartments'] as List) {
+            final m = a as Map<String, dynamic>;
+            aptIds[m['apartment_number'] as String] = m['id'] as String;
+          }
+        }
+        final codes = await api.issueJoinCodes(buildingId);
+        for (final c in codes) {
+          final u = _apartments.where((u) => '${u.number}' == c['apartment_number']);
+          if (u.isNotEmpty) u.first.code = c['code'] as String;
+        }
+      } on ApiOffline {
+        buildingId = null;
+      } on ApiException catch (e) {
+        if (mounted) {
+          setState(() => _saving = false);
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('Kaydedilemedi: ${e.message}')));
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+    }
+    if (!mounted) return;
+    if (buildingId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Sunucuya ulaşılamadı: kodlar yalnızca bu telefonda üretildi '
+              '(demo). Bu kodlarla katılınamaz.')));
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManagerCodeScreen(
+            buildingName: widget.buildingName,
+            address: widget.address,
+            apartments: _apartments,
+            buildingId: buildingId,
+            apartmentIds: aptIds),
+      ),
+    );
+  }
 
   Future<void> _configureBuilding() async {
     final result = await Navigator.push<BuildingFloorPlan>(
@@ -1427,17 +1715,17 @@ class _BuildingSketchScreenState extends State<BuildingSketchScreen> {
               width: double.infinity,
               height: 52,
               child: FilledButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ManagerCodeScreen(
-                        buildingName: widget.buildingName,
-                        address: widget.address,
-                        apartments: _apartments),
-                  ),
-                ),
-                icon: const Icon(Icons.arrow_forward_rounded),
-                label: Text('Kaydet ve ${_apartments.length} daire kodu üret'),
+                onPressed: _saving ? null : _saveAndIssueCodes,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.arrow_forward_rounded),
+                label: Text(_saving
+                    ? 'Sunucuya kaydediliyor…'
+                    : 'Kaydet ve ${_apartments.length} daire kodu üret'),
                 style: FilledButton.styleFrom(
                     backgroundColor: AppColors.espresso,
                     foregroundColor: Colors.white),
@@ -1462,11 +1750,17 @@ class ManagerCodeScreen extends StatefulWidget {
   final String buildingName;
   final String address;
   final List<ApartmentUnit> apartments;
+  // Sunucuda oluşturulduysa binanın kimliği ve daire no → daire kimliği. null: yalnızca
+  // bu telefonda üretilmiş demo kodları.
+  final String? buildingId;
+  final Map<String, String> apartmentIds;
   const ManagerCodeScreen(
       {super.key,
       required this.buildingName,
       required this.address,
-      required this.apartments});
+      required this.apartments,
+      this.buildingId,
+      this.apartmentIds = const {}});
 
   @override
   State<ManagerCodeScreen> createState() => _ManagerCodeScreenState();
@@ -1476,6 +1770,78 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
   final _random = Random.secure();
   final Set<int> _joined = {};
   static const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  Timer? _poll;
+  bool _starting = false;
+
+  bool get _online => widget.buildingId != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_online) {
+      _refreshJoined();
+      _poll = Timer.periodic(const Duration(seconds: 4), (_) => _refreshJoined());
+    }
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  // Hangi daireye biri katıldı (sunucudan; isim gelmez).
+  Future<void> _refreshJoined() async {
+    try {
+      final list = await ApiClient.instance.buildingApartments(widget.buildingId!);
+      if (!mounted) return;
+      setState(() {
+        _joined
+          ..clear()
+          ..addAll([
+            for (final a in list)
+              if (a['registered'] == true) int.tryParse('${a['apartment_number']}') ?? -1
+          ]);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _startDemoQuake() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Demo deprem başlatılsın mı?'),
+        content: const Text(
+            'Bu gerçek bir deprem algılaması değildir. Binadaki sakinlerin telefonlarında '
+            'yoklama başlar ve alarm çalar.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Vazgeç')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Başlat')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _starting = true);
+    try {
+      await ApiClient.instance.startDemoQuake(widget.buildingId!);
+      if (!mounted) return;
+      _openLiveMap();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Başlatılamadı: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  void _openLiveMap() => Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => ManagerLiveMapScreen(
+                buildingId: widget.buildingId!, buildingName: widget.buildingName)),
+      );
 
   void _copy(ApartmentUnit unit) {
     Clipboard.setData(ClipboardData(text: unit.code));
@@ -1483,7 +1849,22 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
         .showSnackBar(const SnackBar(content: Text('Daire kodu kopyalandı.')));
   }
 
-  void _renew(ApartmentUnit unit) {
+  Future<void> _renew(ApartmentUnit unit) async {
+    if (_online) {
+      final aptId = widget.apartmentIds['${unit.number}'];
+      if (aptId == null) return;
+      try {
+        final c = await ApiClient.instance.authorized('POST',
+            '/v1/buildings/${widget.buildingId}/apartments/$aptId/join-code');
+        if (mounted) setState(() => unit.code = c['code'] as String);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('Kod yenilenemedi: $e')));
+        }
+      }
+      return;
+    }
     setState(() {
       unit.code =
           List.generate(8, (_) => _alphabet[_random.nextInt(_alphabet.length)])
@@ -1589,13 +1970,17 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
                           color: AppColors.espresso,
                           fontSize: 17,
                           fontWeight: FontWeight.bold))),
-              TextButton(
-                  onPressed: () => setState(() {
-                        if (_joined.length < total) {
-                          _joined.add(_joined.length + 1);
-                        }
-                      }),
-                  child: const Text('Demo katılım ekle')),
+              if (_online)
+                const Text('Sunucuda · canlı',
+                    style: TextStyle(color: AppColors.safe, fontSize: 12))
+              else
+                TextButton(
+                    onPressed: () => setState(() {
+                          if (_joined.length < total) {
+                            _joined.add(_joined.length + 1);
+                          }
+                        }),
+                    child: const Text('Demo katılım ekle')),
             ]),
             ...widget.apartments.map((unit) {
               final joined = _joined.contains(unit.number);
@@ -1679,25 +2064,54 @@ class _ManagerCodeScreenState extends State<ManagerCodeScreen> {
               ]),
             ),
             const SizedBox(height: 13),
-            SizedBox(
-              height: 51,
-              child: FilledButton.icon(
-                onPressed: () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const EarthquakeModeScreen()),
+            if (_online) ...[
+              SizedBox(
+                height: 51,
+                child: FilledButton.icon(
+                  onPressed: _starting ? null : _startDemoQuake,
+                  icon: const Icon(Icons.warning_amber_rounded),
+                  label: Text(_starting ? 'Başlatılıyor…' : 'Demo deprem başlat'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.help, foregroundColor: Colors.white),
                 ),
-                icon: const Icon(Icons.campaign_outlined),
-                label: const Text('Bina tatbikatı başlat'),
-                style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.espresso,
-                    foregroundColor: Colors.white),
               ),
-            ),
-            const SizedBox(height: 8),
-            const Text('Kodlar bu demo oturumunda bellekte tutulur.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.muted, fontSize: 10)),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: _openLiveMap,
+                  icon: const Icon(Icons.map_outlined),
+                  label: const Text('Canlı yoklama haritası'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                  'Bina ve kodlar sunucuda. Demo deprem gerçek algılama değildir; '
+                  'yoklamayı başlatır.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.muted, fontSize: 10)),
+            ] else ...[
+              SizedBox(
+                height: 51,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const EarthquakeModeScreen()),
+                  ),
+                  icon: const Icon(Icons.campaign_outlined),
+                  label: const Text('Bina tatbikatı başlat'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.espresso,
+                      foregroundColor: Colors.white),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                  'Sunucu yok: kodlar yalnızca bu telefonda (demo); bu kodlarla katılınamaz.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.muted, fontSize: 10)),
+            ],
           ],
         ),
       ),
@@ -1966,7 +2380,42 @@ class _ManagerLoginScreenState extends State<ManagerLoginScreen> {
     }
   }
 
-  void _goToSetup() {
+  // Hesapta zaten bina varsa (ör. uygulama yeniden açıldı) canlı haritasına git
+  // seçeneği sunulur; yoksa yeni bina kurulumuna geçilir.
+  Future<void> _goToSetup() async {
+    List<Map<String, dynamic>> mine = const [];
+    try {
+      final j = await ApiClient.instance.myBuildings();
+      mine = j;
+    } catch (_) {}
+    if (!mounted) return;
+    if (mine.isNotEmpty) {
+      final b = mine.last;
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('${b['name']}'),
+          content: const Text('Bu binayı zaten yönetiyorsun. Canlı yoklama haritasını '
+              'açabilir ya da yeni bir bina kurabilirsin.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false), child: const Text('Yeni bina kur')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true), child: const Text('Haritayı aç')),
+          ],
+        ),
+      );
+      if (!mounted || open == null) return;
+      if (open) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+              builder: (_) => ManagerLiveMapScreen(
+                  buildingId: b['id'] as String, buildingName: b['name'] as String)),
+        );
+        return;
+      }
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const BuildingLocationScreen()),
@@ -6720,25 +7169,116 @@ class _ResidentHomeScreenState extends State<ResidentHomeScreen> {
 class EarthquakeModeScreen extends StatefulWidget {
   const EarthquakeModeScreen({super.key});
 
+  /// Ekran açıkken bildirim / izleyici ikinci bir kopya açmasın.
+  static bool isOpen = false;
+
   @override
   State<EarthquakeModeScreen> createState() => _EarthquakeModeScreenState();
 }
 
+/// Afet modu: binada yoklama sürerken kişi durumunu bildirir.
+/// Sunucuya bağlıysa cevap POST /v1/buildings/{id}/check-ins ile gider; "Konumumla gönder"
+/// açıksa o anki konum da eklenir. Sunucu / aktif olay yoksa ekran demo olduğunu söyler.
 class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
-  String? _response;
+  String? _response; // safe | needs_help | not_in_building
   DateTime? _respondedAt;
+  bool _sending = false;
+  bool _delivered = false;
+  bool _withLocation = true;
+  bool _locationSent = false;
+  String? _error;
+  final _note = TextEditingController();
+  String? _pendingId; // aynı cevabın tekrar gönderiminde aynı kimlik (iki kez sayılmaz)
+  String? _pendingStatus;
 
-  void _respond(String value) {
+  ActiveRollcall? get _rc => RollcallWatcher.instance.active.value;
+
+  @override
+  void initState() {
+    super.initState();
+    EarthquakeModeScreen.isOpen = true;
+    RollcallWatcher.instance.active.addListener(_onActive);
+    HapticFeedback.heavyImpact();
+  }
+
+  void _onActive() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    EarthquakeModeScreen.isOpen = false;
+    RollcallWatcher.instance.active.removeListener(_onActive);
+    _note.dispose();
+    super.dispose();
+  }
+
+  String _newId() {
+    final r = Random.secure();
+    final b = List<int>.generate(16, (_) => r.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
+        '${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
+  Future<void> _respond(String status) async {
+    final rc = _rc;
     setState(() {
-      _response = value;
+      _response = status;
       _respondedAt = DateTime.now();
+      _delivered = false;
+      _error = null;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Durumun bu demo oturumunda işaretlendi.'),
+    if (rc == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Aktif yoklama yok ya da sunucuya bağlı değilsin: '
+            'durumun yalnızca bu ekranda işaretlendi (demo).'),
         behavior: SnackBarBehavior.floating,
-      ),
-    );
+      ));
+      return;
+    }
+    if (_pendingStatus != status) {
+      _pendingId = _newId();
+      _pendingStatus = status;
+    }
+    setState(() => _sending = true);
+    GeoFix? fix;
+    if (_withLocation) {
+      try {
+        fix = await currentFix();
+      } on GeoError catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('${e.message} Konumsuz gönderiliyor.')));
+        }
+      }
+    }
+    try {
+      await ApiClient.instance.submitCheckIn(
+        id: _pendingId!,
+        buildingId: rc.buildingId,
+        memberId: rc.memberId,
+        status: status,
+        note: status == 'needs_help' ? _note.text.trim() : null,
+        latitude: fix?.latitude,
+        longitude: fix?.longitude,
+        accuracyM: fix?.accuracyM,
+      );
+      if (!mounted) return;
+      setState(() {
+        _delivered = true;
+        _locationSent = fix != null;
+        _pendingStatus = null; // sonraki değişiklik yeni bildirimdir
+      });
+    } on ApiOffline {
+      if (mounted) setState(() => _error = 'Sunucuya ulaşılamadı. Tekrar dene.');
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
@@ -6746,13 +7286,20 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
     const ink = AppColors.espresso;
     const paper = AppColors.background;
     const orange = AppColors.signal;
+    final rc = _rc;
+    final banner = rc == null
+        ? 'Aktif yoklama görünmüyor. (Sunucuya bağlı değilsen bu ekran demodur.)'
+        : rc.kind == 'drill'
+            ? 'TATBİKAT · ${rc.buildingName}'
+            : rc.simulated
+                ? 'DEMO DEPREM (simülasyon) · ${rc.buildingName}'
+                : 'DEPREM YOKLAMASI · ${rc.buildingName}';
     return Scaffold(
       backgroundColor: paper,
       appBar: AppBar(
-        backgroundColor: paper,
-        foregroundColor: ink,
-        title: const Text('Deprem modu',
-            style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: AppColors.help,
+        foregroundColor: Colors.white,
+        title: const Text('Afet modu', style: TextStyle(fontWeight: FontWeight.bold)),
       ),
       body: SafeArea(
         child: ListView(
@@ -6765,21 +7312,21 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: orange.withValues(alpha: .24)),
               ),
-              child: const Row(children: [
-                Icon(Icons.campaign_rounded, color: orange, size: 30),
-                SizedBox(width: 13),
+              child: Row(children: [
+                const Icon(Icons.campaign_rounded, color: orange, size: 30),
+                const SizedBox(width: 13),
                 Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                      Text('DEPREM BİLDİRİMİ',
-                          style: TextStyle(
+                      Text(banner,
+                          style: const TextStyle(
                               color: orange,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 1)),
-                      SizedBox(height: 5),
-                      Text('Güvenli bir yere geçince durumunu bildir.',
+                      const SizedBox(height: 5),
+                      const Text('Güvenli bir yere geçince durumunu bildir.',
                           style: TextStyle(
                               color: ink,
                               fontSize: 14,
@@ -6788,7 +7335,7 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                     ])),
               ]),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             const Text('İyi misin?',
                 style: TextStyle(
                     color: ink,
@@ -6797,11 +7344,27 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                     letterSpacing: -.6)),
             const SizedBox(height: 7),
             const Text(
-                'Yanıtın bina sakinlerinin yoklamasına eklenir. Mümkünse önce güvenli bir alana geç.',
-                style: TextStyle(
-                    color: Color(0xFF75695F), fontSize: 14, height: 1.5)),
-            const SizedBox(height: 22),
+                'Yanıtın bina yoklamasına eklenir. Mümkünse önce güvenli bir alana geç.',
+                style: TextStyle(color: Color(0xFF75695F), fontSize: 14, height: 1.5)),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                  color: Colors.white, borderRadius: BorderRadius.circular(14)),
+              child: SwitchListTile(
+                value: _withLocation,
+                onChanged: (v) => setState(() => _withLocation = v),
+                title: const Text('Konumumla gönder',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: ink)),
+                subtitle: const Text(
+                    'Bildirim anındaki konumun yöneticinin / ekibin haritasında görünür. '
+                    'Kapalıysa binanın konumu kullanılır.',
+                    style: TextStyle(fontSize: 12)),
+                secondary: const Icon(Icons.my_location_rounded, color: orange),
+              ),
+            ),
+            const SizedBox(height: 14),
             _emergencyChoice(
+                status: 'safe',
                 value: 'Güvendeyim',
                 subtitle: 'Şu an güvendeyim, acil yardıma ihtiyacım yok.',
                 icon: Icons.check_circle_rounded,
@@ -6809,14 +7372,26 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                 ink: ink),
             const SizedBox(height: 12),
             _emergencyChoice(
-                value: 'Yardıma ihtiyacım var',
-                subtitle:
-                    'Bir ekip üyesinin benimle iletişime geçmesi gerekiyor.',
+                status: 'needs_help',
+                value: 'Tehlikedeyim · yardım lazım',
+                subtitle: 'Bir ekip üyesinin bana ulaşması gerekiyor.',
                 icon: Icons.sos_rounded,
-                color: orange,
+                color: AppColors.help,
                 ink: ink),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _note,
+              maxLength: 280,
+              minLines: 1,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                  filled: true,
+                  fillColor: Colors.white,
+                  hintText: 'Yardım lazımsa kısa not (isteğe bağlı): örn. bacağım sıkıştı'),
+            ),
+            const SizedBox(height: 4),
             _emergencyChoice(
+                status: 'not_in_building',
                 value: 'Binada değilim',
                 subtitle: 'Şu anda bu binada bulunmuyorum.',
                 icon: Icons.directions_walk_rounded,
@@ -6824,41 +7399,62 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                 ink: ink),
             if (_response != null) ...[
               const SizedBox(height: 18),
-              Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                      color: Color(0xFFE2F1E5),
-                      borderRadius: BorderRadius.circular(14)),
-                  child: Text(
-                      'İşaretlendi: $_response · ${_respondedAt!.hour.toString().padLeft(2, '0')}:${_respondedAt!.minute.toString().padLeft(2, '0')}',
-                      style: const TextStyle(
-                          color: ink, fontWeight: FontWeight.w600))),
+              _deliveryState(ink),
             ],
             const SizedBox(height: 18),
             const Text(
-                'Demo ekranı: gerçek deprem algılama, sesli arka plan bildirimi ve sunucuya iletim bağlı değil.',
+                'Bu ekran gerçek deprem algılamasıyla açılmaz: binada yoklama başlatılınca açılır.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                    color: Color(0xFF82776C), fontSize: 11, height: 1.5)),
+                style: TextStyle(color: Color(0xFF82776C), fontSize: 11, height: 1.5)),
           ],
         ),
       ),
     );
   }
 
+  Widget _deliveryState(Color ink) {
+    final t = _respondedAt!;
+    final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    final (Color bg, IconData icon, String text) = _sending
+        ? (const Color(0xFFF1E9DA), Icons.sync_rounded, 'Gönderiliyor…')
+        : _error != null
+            ? (const Color(0xFFFFE4E0), Icons.error_outline_rounded, _error!)
+            : _delivered
+                ? (
+                    const Color(0xFFE2F1E5),
+                    Icons.cloud_done_rounded,
+                    'Sunucuya iletildi · $hm${_locationSent ? ' · konumla' : ''}'
+                  )
+                : (const Color(0xFFF1E9DA), Icons.info_outline_rounded,
+                    'Yalnızca bu ekranda işaretlendi (demo) · $hm');
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(14)),
+      child: Row(children: [
+        Icon(icon, color: ink),
+        const SizedBox(width: 10),
+        Expanded(
+            child: Text(text, style: TextStyle(color: ink, fontWeight: FontWeight.w600))),
+        if (_error != null)
+          TextButton(onPressed: () => _respond(_response!), child: const Text('Tekrar')),
+      ]),
+    );
+  }
+
   Widget _emergencyChoice(
-      {required String value,
+      {required String status,
+      required String value,
       required String subtitle,
       required IconData icon,
       required Color color,
       required Color ink}) {
-    final selected = _response == value;
+    final selected = _response == status;
     return Material(
       color: selected ? color.withValues(alpha: .09) : Colors.white,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => _respond(value),
+        onTap: _sending ? null : () => _respond(status),
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -6875,9 +7471,7 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                     children: [
                   Text(value,
                       style: TextStyle(
-                          color: ink,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold)),
+                          color: ink, fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 4),
                   Text(subtitle,
                       style: const TextStyle(
@@ -7771,57 +8365,145 @@ class MyBuildingsScreen extends StatefulWidget {
 }
 
 class _MyBuildingsScreenState extends State<MyBuildingsScreen> {
+  // null: yükleniyor. Sunucuya ulaşılamazsa _offline = true ve örnek kart gösterilir.
+  List<MyHousehold>? _households;
+  bool _offline = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _households = null;
+      _offline = false;
+    });
+    try {
+      final list = await ApiClient.instance.myHouseholds();
+      if (mounted) setState(() => _households = list);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _households = const [];
+          _offline = true;
+        });
+      }
+    }
+  }
+
   void _showJoinDialog() {
-    final codeController = TextEditingController();
-    showDialog<void>(
+    showDialog<MyHousehold>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.card,
-        title: const Text(
-          'Katılım koduyla ekle',
-          style: TextStyle(color: AppColors.white),
-        ),
-        content: TextField(
-          controller: codeController,
-          textCapitalization: TextCapitalization.characters,
-          maxLength: 8,
-          style: const TextStyle(color: AppColors.white, letterSpacing: 1.5),
-          decoration: InputDecoration(
-            labelText: 'Daire katılım kodu',
-            labelStyle: const TextStyle(color: AppColors.muted),
-            hintText: 'Örn. AB12CD34',
-            hintStyle: const TextStyle(color: AppColors.muted),
-            filled: true,
-            fillColor: AppColors.background,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Vazgeç'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (codeController.text.trim().isEmpty) return;
-              Navigator.pop(dialogContext);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Kod doğrulama ve binaya katılma henüz bağlı değil.',
-                  ),
+      builder: (_) => const _JoinCodeDialog(),
+    ).then((joined) {
+      if (joined == null || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Kod doğrulandı: ${joined.buildingName} · '
+            'Daire ${joined.apartmentNumber}'),
+      ));
+      _load();
+    });
+  }
+
+  Widget _card({
+    required String name,
+    required String place,
+    required String apartment,
+    required String floor,
+    required String status,
+    required bool verified,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 13),
+      padding: const EdgeInsets.all(17),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.teal.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppColors.teal.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(14),
                 ),
-              );
-            },
-            child: const Text('Kodu kontrol et'),
+                child: const Icon(Icons.apartment_rounded,
+                    color: AppColors.teal),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        style: const TextStyle(
+                            color: AppColors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15)),
+                    const SizedBox(height: 4),
+                    Text(place,
+                        style: const TextStyle(
+                            color: AppColors.muted, fontSize: 11)),
+                  ],
+                ),
+              ),
+              Icon(
+                verified ? Icons.verified_outlined : Icons.help_outline_rounded,
+                color: verified ? AppColors.teal : AppColors.muted,
+                size: 21,
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(color: Colors.white12, height: 1),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(child: _BuildingInfo(label: 'Dairen', value: apartment)),
+              Expanded(child: _BuildingInfo(label: 'Kat', value: floor)),
+              Expanded(child: _BuildingInfo(label: 'Durum', value: status)),
+            ],
           ),
         ],
       ),
-    ).whenComplete(codeController.dispose);
+    );
+  }
+
+  Widget _note(String text) {
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: AppColors.amber.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: AppColors.amber.withValues(alpha: 0.2)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline_rounded,
+              color: AppColors.amber, size: 19),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(text,
+                style: const TextStyle(
+                    color: AppColors.muted, fontSize: 11, height: 1.45)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final households = _households;
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -7831,6 +8513,13 @@ class _MyBuildingsScreenState extends State<MyBuildingsScreen> {
           'Binalarım',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Yenile',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
       body: SafeArea(
         child: ListView(
@@ -7850,84 +8539,39 @@ class _MyBuildingsScreenState extends State<MyBuildingsScreen> {
               style: TextStyle(color: AppColors.muted, fontSize: 13),
             ),
             const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(17),
-              decoration: BoxDecoration(
-                color: AppColors.card,
-                borderRadius: BorderRadius.circular(18),
-                border:
-                    Border.all(color: AppColors.teal.withValues(alpha: 0.3)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: AppColors.teal.withValues(alpha: 0.13),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Icon(
-                          Icons.apartment_rounded,
-                          color: AppColors.teal,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Güneş Apartmanı',
-                              style: TextStyle(
-                                color: AppColors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                            ),
-                            SizedBox(height: 4),
-                            Text(
-                              'Serdivan · Sakarya',
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Icon(
-                        Icons.verified_outlined,
-                        color: AppColors.teal,
-                        size: 21,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const Divider(color: Colors.white12, height: 1),
-                  const SizedBox(height: 14),
-                  const Row(
-                    children: [
-                      Expanded(
-                        child: _BuildingInfo(label: 'Dairen', value: '12'),
-                      ),
-                      Expanded(
-                        child: _BuildingInfo(label: 'Kat', value: '5'),
-                      ),
-                      Expanded(
-                        child: _BuildingInfo(label: 'Durum', value: 'Katıldı'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 13),
+            if (households == null)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                    child: CircularProgressIndicator(color: AppColors.teal)),
+              )
+            else if (_offline)
+              _card(
+                name: 'Güneş Apartmanı',
+                place: 'Serdivan · Sakarya · örnek',
+                apartment: '12',
+                floor: '5',
+                status: 'Örnek',
+                verified: false,
+              )
+            else if (households.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 13),
+                child: _note('Henüz bir daireye bağlı değilsin. Bina '
+                    'yöneticinden aldığın 8 karakterlik kodla katıl.'),
+              )
+            else
+              for (final h in households)
+                _card(
+                  name: h.buildingName,
+                  place: '${h.district} · ${h.province}',
+                  apartment: h.apartmentNumber,
+                  floor: h.floorText,
+                  status: h.myRole == 'manager' ? 'Hane yöneticisi' : 'Katıldı',
+                  verified: true,
+                ),
             OutlinedButton.icon(
-              onPressed: _showJoinDialog,
+              onPressed: _offline || households == null ? null : _showJoinDialog,
               icon: const Icon(Icons.add_rounded),
               label: const Text('Katılım koduyla bina ekle'),
               style: OutlinedButton.styleFrom(
@@ -7940,39 +8584,162 @@ class _MyBuildingsScreenState extends State<MyBuildingsScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(
-                color: AppColors.amber.withValues(alpha: 0.07),
-                borderRadius: BorderRadius.circular(13),
-                border:
-                    Border.all(color: AppColors.amber.withValues(alpha: 0.2)),
-              ),
-              child: const Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    color: AppColors.amber,
-                    size: 19,
-                  ),
-                  SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      'Bina ve daire bilgileri örnek arayüz verisidir. Katılım kodu sunucuda doğrulanmadı.',
-                      style: TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 11,
-                        height: 1.45,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            const _PushStatusCard(),
+            const SizedBox(height: 13),
+            _note(_offline
+                ? 'Sunucuya ulaşılamadı. Gösterilen bina örnek arayüz verisidir; '
+                    'kod doğrulaması için sunucu gerekir (yenile).'
+                : 'Kod sunucuda doğrulanır. Ek adres (iş, okul) eklemek seni '
+                    'o binanın sakini yapmaz; sakinlik yalnızca daire koduyla olur.'),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Telefonun yoklama bildirimi durumu ve yerel ses denemesi.
+class _PushStatusCard extends StatelessWidget {
+  const _PushStatusCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final push = PushService.instance;
+    return ValueListenableBuilder<PushState>(
+      valueListenable: push.state,
+      builder: (context, st, _) {
+        final ok = st == PushState.ready;
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+                color: (ok ? AppColors.safe : AppColors.muted).withValues(alpha: 0.35)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(ok ? Icons.notifications_active_rounded : Icons.notifications_off_outlined,
+                    color: ok ? AppColors.safe : AppColors.muted),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text('Deprem yoklaması bildirimi',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              Text(pushStateText(st),
+                  style: const TextStyle(color: AppColors.muted, height: 1.35)),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: () async {
+                  await push.showLocalTest();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Yerel ses denemesi gösterildi (sunucudan gelmedi).')));
+                  }
+                },
+                icon: const Icon(Icons.volume_up_rounded),
+                label: const Text('Sesi dene'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Kodu sunucuda doğrular; başarılıysa katılınan haneyle kapanır.
+class _JoinCodeDialog extends StatefulWidget {
+  const _JoinCodeDialog();
+
+  @override
+  State<_JoinCodeDialog> createState() => _JoinCodeDialogState();
+}
+
+class _JoinCodeDialogState extends State<_JoinCodeDialog> {
+  final _code = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final code = normalizeJoinCode(_code.text);
+    if (code.length != 8) {
+      setState(() => _error = '8 karakterli daire kodunu gir.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final h = await ApiClient.instance.joinApartment(code);
+      if (mounted) Navigator.pop(context, h);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } on ApiOffline {
+      if (mounted) setState(() => _error = 'Sunucuya ulaşılamadı; kod doğrulanamadı.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.card,
+      title: const Text(
+        'Katılım koduyla ekle',
+        style: TextStyle(color: AppColors.white),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _code,
+            enabled: !_busy,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            maxLength: 9,
+            onChanged: (_) => setState(() => _error = null),
+            onSubmitted: (_) => _submit(),
+            style: const TextStyle(color: AppColors.white, letterSpacing: 1.5),
+            decoration: InputDecoration(
+              labelText: 'Daire katılım kodu',
+              labelStyle: const TextStyle(color: AppColors.muted),
+              hintText: 'Örn. AB12CD34',
+              hintStyle: const TextStyle(color: AppColors.muted),
+              filled: true,
+              fillColor: AppColors.background,
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          if (_error != null)
+            Text(_error!,
+                style: const TextStyle(color: AppColors.missing, fontSize: 12)),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('Vazgeç'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _submit,
+          child: Text(_busy ? 'Kontrol ediliyor…' : 'Kodu kontrol et'),
+        ),
+      ],
     );
   }
 }

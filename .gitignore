@@ -14,6 +14,13 @@ build/
 # Local settings and secrets
 .env
 .env.*.local
+# Firebase servis hesabı anahtarı ve istemci yapılandırması: repoya GİRMEZ
+secrets/
+*firebase-adminsdk*.json
+*service-account*.json
+google-services.json
+GoogleService-Info.plist
+mobile/firebase.env.json
 
 # Local databases and generated exports
 data/*.db

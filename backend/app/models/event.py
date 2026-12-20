@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, text
+from sqlalchemy import CheckConstraint, Float, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.types import UTCDateTime
@@ -82,6 +82,11 @@ class CheckIn(Timestamps, Base):
     reported_at: Mapped[datetime] = mapped_column(UTCDateTime)  # telefondaki an
     received_at: Mapped[datetime] = mapped_column(UTCDateTime)  # sunucuya ulaştığı an
     signature: Mapped[str | None] = mapped_column(Text)
+    # (0007) Kişi "konumumla gönder" derse bildirimin yapıldığı an telefonun konumu. Yalnızca
+    # isteyerek paylaşılır; yönetici / ekip haritasında ada bağlanmadan gösterilir.
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    location_accuracy_m: Mapped[float | None] = mapped_column(Float)
     anonymized_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     __table_args__ = (
@@ -91,6 +96,10 @@ class CheckIn(Timestamps, Base):
         CheckConstraint(
             "reporter_role NOT IN ('neighbor', 'outside') OR reported_status <> 'not_in_building'",
             name="outsider_cannot_place"),
+        CheckConstraint(
+            "(latitude IS NULL AND longitude IS NULL) OR "
+            "(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)",
+            name="location_valid"),
         Index("ix_check_ins_event_id_subject_member_id", "event_id", "subject_member_id"),
         Index("ix_check_ins_received_at", "received_at"),
         Index("ix_check_ins_event_id_apartment_id", "event_id", "apartment_id"),

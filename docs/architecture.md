@@ -36,7 +36,7 @@ demo ve geliştirici girişi açıkken sunucu başlamaz.
 | Uç noktalar | `backend/app/api/*_v1.py` | İstek doğrulama (Pydantic), yetki bağımlılığı, yanıt süzme |
 | Yetki | `backend/app/auth/policy.py` | Kim hangi binada ne yapabilir (`ACCESS_RULES`), ekip erişim kaydı |
 | Olay tetikleme | `backend/app/alerts/service.py` | Olayı açar, yinelenen tetiklemeyi engeller, bildirimi dener ve kaydeder |
-| Dış sağlayıcılar | `backend/app/alerts/providers.py` | Deprem akışı ve push arayüzleri; şu an yalnızca "bağlı değil" uygulamaları |
+| Dış sağlayıcılar | `backend/app/alerts/providers.py`, `fcm.py` | Deprem akışı (bağlı değil) ve push arayüzleri; FCM HTTP v1 gönderici |
 | Veri | `backend/app/models/`, `backend/migrations/` | SQLAlchemy modelleri, Alembic migration'ları (`docs/database.md`) |
 | Eski prototip | `backend/app/api/*.py` (v1 olmayan), `app/services/`, `app/models/tables.py` | Ayrı `proto_` tabloları; yeni modele taşınınca kalkacak |
 
@@ -53,7 +53,8 @@ tetikleyici ──► trigger_rollcall(bina, tür, kaynak, external_ref)
                    │
                    ├─ events: yeni olay (status=active)
                    │
-                   └─ dispatch_rollcall ──► PushProvider.send(alıcılar, mesaj)
+                   └─ dispatch_rollcall ──► sakinlerin push_devices belirteçleri
+                                           ──► PushProvider.send(belirteçler, mesaj)
                                            └─► notification_dispatches (sonuç kaydı)
 ```
 
@@ -87,16 +88,18 @@ veri içermez:
 
 ## Dış sağlayıcılar
 
-Hiçbir gerçek sağlayıcı bağlı değildir. Durum `GET /v1/system/integrations` ile okunur;
-arayüz bağlantı bilgisini buradan almalıdır.
+Deprem akışı bağlı değildir. Push için FCM gönderici vardır ama Firebase anahtarı verilmeden
+kapalıdır. Durum `GET /v1/system/integrations` ile okunur; arayüz bağlantı bilgisini buradan
+almalıdır.
 
 | Ayar | Değerler | Durum |
 |---|---|---|
 | `BK_QUAKE_FEED` | `none` | Deprem akışı bağlı değil (`not_connected`) |
-| `BK_PUSH_PROVIDER` | `none` (varsayılan), `log` (yalnızca development) | `not_configured` / `dev_log_only`. `log` telefona göndermez, konsola yazar. |
+| `BK_PUSH_PROVIDER` | `none` (varsayılan), `log` (yalnızca development), `fcm` | `not_configured` / `dev_log_only` / `configured`. `log` telefona göndermez, konsola yazar. `fcm` için `BK_FCM_CREDENTIALS_FILE` gerekir. |
 
-`afad`, `kandilli`, `fcm` gibi henüz yazılmamış bir ad girilirse sunucu "henüz uygulanmadı"
-hatasıyla başlamaz. Böylece yapılandırılmamış sağlayıcı bağlıymış gibi çalışamaz.
+`afad`, `kandilli` gibi henüz yazılmamış bir ad girilirse sunucu "henüz uygulanmadı" hatasıyla
+başlamaz. `fcm` seçilip servis hesabı anahtarı verilmezse ya da anahtar geçersizse sunucu yine
+başlamaz. Böylece yapılandırılmamış sağlayıcı bağlıymış gibi çalışamaz.
 
 ### Gerçek deprem akışı için gerekenler (uygulanmadı)
 
@@ -111,17 +114,26 @@ hatasıyla başlamaz. Böylece yapılandırılmamış sağlayıcı bağlıymış
 5. Kullanıcıya dürüst metin: resmî akış depremi **olduktan sonra**, genellikle dakikalar
    içinde bildirir. Erken uyarı sistemi değildir.
 
-### Gerçek push bildirimi için gerekenler (uygulanmadı)
+### Push bildirimi (FCM)
 
-1. Firebase projesi ve FCM servis hesabı anahtarı. Anahtar repoya girmez; dosya yolu ortam
-   değişkeniyle verilir (yer ayrılan ad: `BK_FCM_CREDENTIALS_FILE`).
-2. Cihaz belirteci kaydı: yeni tablo (kullanıcı, belirteç özeti / şifreli belirteç, platform,
-   son görülme) ve `POST /v1/me/push-token` uç noktası. Geçersiz belirteçler temizlenmeli.
-3. `PushProvider` uygulaması: alıcı kullanıcıların belirteçlerine toplu gönderim, sonuç sayıları
-   (`sent` / `partial` / `failed`).
-4. Gönderimin istek içinde değil arka planda yapılması ve sınırlı yeniden deneme.
-5. Flutter: `firebase_messaging`, bildirim izni, Android bildirim kanalı ve sesli uyarı,
-   bildirime dokununca yoklama ekranının açılması. (Bu adımda mobil değiştirilmedi.)
+Kurulum ve deneme adımları: `docs/push.md`.
+
+Uygulanan:
+1. Cihaz belirteci kaydı: `push_devices` tablosu (0006) ve `PUT` / `DELETE /v1/me/push-token`.
+   Belirteç düz metin saklanır, çünkü gönderim için gerekir; hiçbir yanıtta ve günlükte
+   görünmez. Geçersiz belirteç silinmez, devre dışı bırakılır.
+2. `FcmPush` (`app/alerts/fcm.py`): servis hesabıyla erişim belirteci (`google-auth`), FCM HTTP v1
+   ile cihaz başına istek (8 paralel, 10 sn zaman aşımı), Android'de yüksek öncelik +
+   `rollcall_alarm` kanalı ve sesi. Sonuç `sent` / `partial` / `failed` olarak kaydedilir.
+3. Flutter (`mobile/lib/push/push_service.dart`): bildirim izni, alarm sesli kanal, belirteci
+   sunucuya bildirme, uygulama açıkken bildirimi gösterme, dokununca deprem modu ekranı.
+
+Uygulanmayan:
+- Gönderim olay başlatma isteğinin içinde yapılır; arka plan kuyruğu ve yeniden deneme yok.
+  Bina ölçeğinde (onlarca cihaz) birkaç saniyedir; çok binalı resmî akış eklenince arka plana
+  alınmalı.
+- iOS (APNs anahtarı, kritik uyarı izni).
+- Gerçek Firebase projesiyle uçtan uca deneme (proje ve anahtar takımda yok).
 
 ## Deprem algılama
 

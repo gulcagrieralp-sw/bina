@@ -38,6 +38,7 @@ from app.models import (
     Household,
     HouseholdMember,
     NotificationDispatch,
+    PushDevice,
     TriggerSource,
 )
 
@@ -76,25 +77,46 @@ def recipients(s: Session, building_id: str) -> list[str]:
                HouseholdMember.user_id.is_not(None)))))
 
 
+def device_tokens(s: Session, user_ids: list[str]) -> list[str]:
+    """Kullanıcıların etkin (devre dışı bırakılmamış) push belirteçleri."""
+    if not user_ids:
+        return []
+    return list(s.scalars(select(PushDevice.token).where(
+        PushDevice.user_id.in_(user_ids), PushDevice.disabled_at.is_(None))
+        .order_by(PushDevice.created_at)))
+
+
 def dispatch_rollcall(s: Session, ev: Event, push: PushProvider,
                       now: datetime) -> NotificationDispatch:
-    """Bildirimi dener ve sonucu kaydeder. Hiçbir durumda istisna fırlatmaz."""
+    """Bildirimi dener ve sonucu kaydeder. Hiçbir durumda istisna fırlatmaz.
+
+    Alıcılar: binada hesabı olan, hanesinden ayrılmamış sakinlerin kayıtlı cihazları.
+    Sağlayıcı geçersiz dediği belirteçler devre dışı bırakılır."""
     users = recipients(s, ev.building_id)
+    tokens = device_tokens(s, users)
     msg = messages.rollcall_started(ev.id, ev.building_id, ev.kind)
     if not users:
         result = PushResult(DispatchStatus.NO_RECIPIENTS)
+    elif not tokens and push.configured:
+        result = PushResult(DispatchStatus.NO_RECIPIENTS,
+                            error="Sakinlerin hiçbirinin kayıtlı bildirim cihazı yok.")
     else:
         try:
-            result = push.send(users, msg)
+            result = push.send(tokens, msg)
         except Exception as e:   # sağlayıcı hatası olayı düşürmemeli
             log.exception("Yoklama bildirimi gönderilemedi (olay %s)", ev.id)
-            result = PushResult(DispatchStatus.FAILED, failed=len(users),
+            result = PushResult(DispatchStatus.FAILED, failed=len(tokens),
                                 error=f"{type(e).__name__}: sağlayıcı hatası"[:200])
+    if result.invalid_tokens:
+        for dev in s.scalars(select(PushDevice).where(
+                PushDevice.token.in_(result.invalid_tokens))):
+            dev.disabled_at, dev.updated_at = now, now
+    n = len(tokens)
+    delivered = min(result.delivered, n)
     d = NotificationDispatch(
         event_id=ev.id, channel="push", template=messages.TEMPLATE, provider=push.name,
-        status=result.status, recipient_count=len(users),
-        delivered_count=min(result.delivered, len(users)),
-        failed_count=min(result.failed, len(users) - min(result.delivered, len(users))),
+        status=result.status, recipient_count=n, user_count=len(users),
+        delivered_count=delivered, failed_count=min(result.failed, n - delivered),
         error=(result.error or None) and result.error[:200], attempted_at=now,
         created_at=now, updated_at=now)
     s.add(d)

@@ -74,6 +74,58 @@ void main() {
     expect((await client(store).me()).id, u.id); // yeni ApiClient: yalnızca depodaki belirteç
   });
 
+  test('daire kodu düzenleme: tire, boşluk, küçük harf', () {
+    expect(normalizeJoinCode('abcd-2345'), 'ABCD2345');
+    expect(normalizeJoinCode(' AbCd 2345 '), 'ABCD2345');
+  });
+
+  test('sakin: daire kodu sunucuda doğrulanır, hane listelenir', () async {
+    if (!up) return markTestSkipped('sunucu kapalı');
+    // Yönetici bina açar ve 1 numaralı daire için kod üretir
+    final mgr = client();
+    await mgr.registerManager(email: email(), password: pw);
+    final b = await mgr.authorized('POST', '/v1/buildings', {
+      'name': 'Test Apt.', 'province': 'Sakarya', 'district': 'Serdivan',
+      'neighborhood': 'Kemalpaşa Mah.', 'street': 'Deneme Sk.',
+      'door_no': '${Random().nextInt(1 << 20)}',
+      'floors': [
+        {'floor_number': 0, 'label': 'Zemin', 'apartment_count': 2},
+        {'floor_number': 1, 'apartment_count': 1},
+      ],
+    });
+    final apt = ((b['floors'] as List)[0]['apartments'] as List)[0];
+    final code = (await mgr.authorized('POST',
+        '/v1/buildings/${b['id']}/apartments/${apt['id']}/join-code'))['code'] as String;
+
+    final resident = client();
+    // Yanlış kod: sunucunun mesajı
+    await expectLater(
+        resident.joinApartment('ZZZZ-ZZZZ'),
+        throwsA(isA<ApiException>()
+            .having((x) => x.statusCode, 'status', 404)
+            .having((x) => x.message, 'message', 'Kod geçersiz ya da süresi dolmuş.')));
+    expect(await resident.myHouseholds(), isEmpty);
+    // Doğru kod (küçük harf + tire de olur); ilk katılan hane yöneticisi olur
+    final h = await resident.joinApartment(code.toLowerCase());
+    expect(h.buildingName, 'Test Apt.');
+    expect(h.apartmentNumber, apt['apartment_number']);
+    expect(h.floorText, 'Zemin');
+    expect(h.myRole, 'manager');
+    expect((await resident.myHouseholds()).single.householdId, h.householdId);
+    // Aynı kodla ikinci kez
+    await expectLater(resident.joinApartment(code),
+        throwsA(isA<ApiException>().having((x) => x.statusCode, 'status', 409)));
+  });
+
+  test('bildirim belirteci cihaz oturumuyla sunucuya kaydedilir', () async {
+    final api = client();
+    // Sunucuda gerçek push sağlayıcısı yok (BK_PUSH_PROVIDER=none): kayıt olur, sunucu
+    // "yapılandırılmamış" der.
+    final token = 'fcm-dart-test-${DateTime.now().microsecondsSinceEpoch}-xxxxxxxx';
+    expect(await api.registerPushToken(token), isFalse);
+    expect(await api.registerPushToken(token), isFalse); // tekrar: aynı kayıt güncellenir
+  });
+
   test('sunucuya ulaşılamazsa ApiOffline', () async {
     final api = ApiClient(baseUrl: 'http://127.0.0.1:1', storage: MemoryTokenStore());
     await expectLater(api.ensureDevice(), throwsA(isA<ApiOffline>()));

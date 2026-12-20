@@ -11,8 +11,8 @@ Yeni API (`/v1`) bölümleri:
 | Bina ve sakin | Uygulandı |
 | Olay ve yoklama | Uygulandı; olay yalnızca elle başlar |
 | Yakın bina, olay bildirimi, ekip öncelik özeti | Uygulandı |
-| Yoklama bildirimi ve dış sağlayıcılar | Servis sınırı ve kayıt uygulandı; **gerçek push ve deprem akışı bağlı değil** |
-| Sağlık bilgisi / onay, push belirteci kaydı | Uygulanmadı (aşağıda "Planlanan") |
+| Yoklama bildirimi ve dış sağlayıcılar | Uygulandı: cihaz belirteci kaydı ve FCM gönderici. **Firebase projesi yapılandırılmadı** (`docs/push.md`); deprem akışı bağlı değil |
+| Sağlık bilgisi / onay | Uygulanmadı (aşağıda "Planlanan") |
 
 Yeni kimlik katmanı (`/v1/auth`) — ayrıntı, roller ve bina erişim tablosu: `docs/auth.md`.
 Tüm yeni uç noktalar `Authorization: Bearer <erişim belirteci>` ister.
@@ -277,6 +277,7 @@ Uyulan ilkeler:
 | `POST /v1/buildings/{id}/check-ins` | Sakin (aktif olayda), ekip | Yoklama bildirimi: `safe` (güvende), `needs_help` (yardım lazım) ya da `not_in_building` (binada değil). |
 | `POST /v1/buildings/{id}/neighbor-statements` | Aynı binanın sakini (aktif olayda) | Gördüğü daire ya da kişi için "muhtemelen güvende" der. Kendi dairesi için kullanılamaz. |
 | `GET /v1/buildings/{id}/roll-call` | Sakin, yönetici; ekip yalnızca olayda | Bina yoklama görünümü; içeriği role göre süzülür (aşağıda). |
+| `GET /v1/buildings/{id}/roll-call/map` | Yönetici; ekip yalnızca olayda. Sakin `403` | Yoklama haritası: kişi başına isimsiz nokta (aşağıda). |
 | `GET /v1/households/{id}/check-ins?event_id=` | Yalnızca o hanenin üyeleri | Hanenin tüm bildirimleri, eskiden yeniye. |
 
 **Kim kimin adına bildirebilir** (`check-ins`):
@@ -297,6 +298,10 @@ Komşu ve dışarıdan biri bu uçla bildirim yapamaz (403).
  "note": "Beşikte, kuzey oda", "reporter_self_status": "not_in_building",
  "reported_at": "2026-12-20T01:18:00Z"}
 ```
+
+İsteğe bağlı **`location`** (kişi "konumumla gönder" seçtiyse, 0007):
+`{"latitude": 40.7576, "longitude": 30.3794, "accuracy_m": 12}`. Yanıtta yalnızca
+`location_shared: true/false` döner; konumun kendisi yalnızca harita ucunda görünür.
 
 Alanlar:
 - **`id`:** Telefonda üretilen UUID. İnternet gidip gelirse aynı bildirim yeniden gönderilir:
@@ -323,6 +328,26 @@ Yanıt `201`. Bildirenin kimliği yer almaz; yalnızca türü (`source`) ve `rep
 Yanıt: `status: "probably_safe"`, `source: "neighbor"`, `verified: false`.
 
 Daire için verilen beyan kişilerin durumunu değiştirmez. Daire satırında ayrıca gösterilir: `neighbor_statement: {"count": 1, "last_at": "…"}`.
+
+**Yoklama haritası** — `GET /v1/buildings/{id}/roll-call/map`:
+```json
+{"event": {"id": "…", "kind": "earthquake", "is_simulated": true, "status": "active", …},
+ "building": {"id": "…", "name": "Esentepe Apartmanı", "latitude": 40.7569, "longitude": 30.3781},
+ "danger_after_minutes": 15,
+ "summary": {"safe": 1, "needs_help": 1, "no_response": 0, "danger": 0, …},
+ "points": [
+   {"status": "needs_help", "source": "self", "verified": true, "latitude": 40.75685,
+    "longitude": 30.37825, "accuracy_m": 15, "location_source": "shared",
+    "apartment_number": "3", "floor_number": 2, "last_update_at": "2026-12-20T14:10:31Z"},
+   {"status": "no_response", "source": null, "verified": false, "latitude": 40.7569,
+    "longitude": 30.3781, "location_source": "building", "apartment_number": "5", …}],
+ "unplaced": 0}
+```
+- Her kişi için bir nokta. `location_source: "shared"`: kişinin son güvenilir bildirimiyle
+  paylaştığı konum. `"building"`: konum paylaşılmadı, binanın kayıtlı konumu.
+- Bina konumu kayıtlı değilse ve kişi konum paylaşmadıysa nokta yoktur, `unplaced` sayılır.
+- İsim, not, telefon, sağlık bilgisi dönmez. Sakinler başkalarının konumunu göremez (`403`).
+- Mobil uygulama bunu gerçek harita (OpenStreetMap) üzerinde ısı haritası olarak gösterir.
 
 **Bina yoklama görünümü** — `GET /v1/buildings/{id}/roll-call`. Hiçbir görünümde ekibe ve yöneticiye isim, not ya da kişi kimliği verilmez.
 
@@ -533,13 +558,15 @@ Bölümler:
 
 ## Yoklama bildirimi ve dış sağlayıcılar (/v1)
 
-**Gerçek durum:** Deprem verisi akışı ve push bildirimi **bağlı değildir**. Olay açılınca
-bildirim denenir ama varsayılan sağlayıcı (`none`) hiçbir şey göndermez; sonuç
-`not_configured` olarak kaydedilir. Tasarım ve gerçek entegrasyon gereksinimleri:
+**Gerçek durum:** Deprem verisi akışı **bağlı değildir**. Push için FCM gönderici yazıldı
+(`BK_PUSH_PROVIDER=fcm`) ama varsayılan `none`dur: Firebase anahtarı verilmeden hiçbir şey
+gönderilmez ve sonuç `not_configured` kaydedilir. Kurulum: `docs/push.md`; tasarım:
 `docs/architecture.md`.
 
 | Uç | Kim | Ne yapar |
 |---|---|---|
+| `PUT /v1/me/push-token` | Giriş yapmış herkes (sakin cihazı dahil) | Bu telefonun FCM belirtecini kaydeder / günceller. Gövde: `{"token": "…", "platform": "android"}`. Yanıt: `{"registered": true, "platform": "android", "push_configured": false}`; belirteç geri dönmez. Aynı belirteç başka hesapla gelirse kayıt o hesaba geçer. |
+| `DELETE /v1/me/push-token` | Giriş yapmış herkes | Gövde `{"token": "…"}`. Yalnızca kendi belirtecini siler; her durumda `204`. |
 | `GET /v1/system/integrations` | Giriş yapmış herkes | Deprem akışı ve push'un gerçek durumu. Arayüz "bağlı değil" bilgisini buradan almalı. |
 | `GET /v1/buildings/{id}/events/{event_id}/notifications` | Binanın yöneticisi | Olayın bildirim denemeleri ve sonuçları. |
 | `POST /v1/dev/buildings/{id}/simulated-trigger` | Binanın yöneticisi; **yalnızca** `BK_ENV=development` + `BK_DEV_AUTH=1` | Resmî tetiklemeyi simüle eder. Diğer ortamlarda uç hiç yoktur (404). |
@@ -550,19 +577,25 @@ bildirim denenir ama varsayılan sağlayıcı (`none`) hiçbir şey göndermez; 
  "status": "active", "started_at": "2026-12-20T13:20:07Z", "closed_at": null,
  "notification": {
    "id": "6e2a8b35-…", "channel": "push", "template": "rollcall_started_v1",
-   "provider": "none", "status": "not_configured", "recipient_count": 3,
+   "provider": "none", "status": "not_configured", "recipient_count": 0, "user_count": 3,
    "delivered_count": 0, "failed_count": 0,
    "error": "Push sağlayıcısı yapılandırılmamış; bildirim gönderilmedi.",
    "attempted_at": "2026-12-20T13:20:07Z"}}
 ```
-- `recipient_count`: binada hesabı olan, hanesinden ayrılmamış sakin sayısı. Hesapsız bebek /
+- `user_count`: binada hesabı olan, hanesinden ayrılmamış sakin sayısı. Hesapsız bebek /
   çocuk sayılmaz; onlar için hane yöneticisi bildirir.
+- `recipient_count`: bu sakinlerin etkin (kayıtlı, devre dışı olmayan) cihaz sayısı; bildirim
+  bunlara gider. Bir kişinin birden fazla telefonu olabilir.
 - `status` değerleri:
   - `not_configured`: sağlayıcı yok, hiçbir şey gönderilmedi. Şu anki durum budur.
-  - `no_recipients`: binada hesabı olan sakin yok.
+  - `no_recipients`: binada hesabı olan sakin yok; ya da sağlayıcı yapılandırılmış ama hiçbir
+    sakinin kayıtlı cihazı yok (`error` bunu söyler).
   - `dev_logged`: geliştirmede konsola yazıldı, telefona gitmedi.
-  - `sent` / `partial`: gerçek sağlayıcı sonucu. Şu an üretilmez.
-  - `failed`: sağlayıcı hata verdi. `error` yalnızca hata türünü içerir.
+  - `sent` / `partial`: FCM sonucu (hepsi / bir kısmı iletildi). Yalnızca `fcm` ile üretilir.
+  - `failed`: sağlayıcı hata verdi. `error` yalnızca hata kodlarını ve sayılarını içerir
+    (örn. `UNREGISTERED×1, UNAVAILABLE×2`), belirteç içermez.
+- FCM belirtecin geçersiz olduğunu söylerse (`UNREGISTERED`, `SENDER_ID_MISMATCH`, geçersiz
+  biçim) o cihaz devre dışı bırakılır; telefon belirteci yeniden bildirince tekrar etkinleşir.
 - **Bildirim gönderilemese de olay açılır ve açık kalır.** Otomatik yeniden deneme yoktur.
 
 **Bildirim metni** (telefona gidecek içerik; kişisel veri yok):
@@ -589,7 +622,8 @@ bildirim denenir ama varsayılan sağlayıcı (`none`) hiçbir şey göndermez; 
  "push": {"provider": "none", "status": "not_configured",
           "note": "Push sağlayıcısı yapılandırılmamış; telefonlara bildirim gitmez."}}
 ```
-`BK_PUSH_PROVIDER=log` iken push durumu `dev_log_only` olur.
+`BK_PUSH_PROVIDER=log` iken push durumu `dev_log_only`, `fcm` iken `configured` olur.
+`configured` yalnızca anahtarın yüklendiğini söyler; teslim her olayda ayrıca kaydedilir.
 
 **Simüle tetikleme** (yalnızca geliştirme) — `POST /v1/dev/buildings/{id}/simulated-trigger`:
 ```json
@@ -628,8 +662,7 @@ bildirim denenir ama varsayılan sağlayıcı (`none`) hiçbir şey göndermez; 
 - **Resmî deprem akışı** (AFAD / Kandilli): `QuakeFeed` istemcisi, arka plan okuma, etkilenen
   bina seçimi, `trigger_source: "official_feed"` + `external_ref`. Gereksinimler:
   `docs/architecture.md`.
-- **Push:** FCM `PushProvider`, `POST /v1/me/push-token` ile cihaz belirteci kaydı, arka planda
-  gönderim ve sınırlı yeniden deneme.
+- **Push:** arka planda gönderim ve sınırlı yeniden deneme; iOS (APNs).
 - **Hane üyesi sağlık bilgisi ve onayı:** tablo var (`consents`), uç nokta yok.
 - **Olay bildirimi teyit geçmişi** (`incident_verifications`): şu an yalnızca son karar satırda,
   önceki kararlar `access_logs`'ta.

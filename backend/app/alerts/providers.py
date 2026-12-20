@@ -1,9 +1,12 @@
 """Dış sağlayıcı sınırı: deprem verisi akışı ve push bildirimi.
 
-Şu an GERÇEK SAĞLAYICI YOKTUR:
+Durum:
 - Deprem akışı: yalnızca `none` (bağlı değil). AFAD / Kandilli istemcisi yazılmadı.
-- Push: `none` (yapılandırılmamış, hiçbir şey gönderilmez) ya da yalnızca geliştirmede `log`
-  (mesaj sunucu konsoluna yazılır; telefona GİTMEZ, sonuç `dev_logged` olarak kaydedilir).
+- Push:
+  - `none` (varsayılan): yapılandırılmamış, hiçbir şey gönderilmez.
+  - `log`: yalnızca geliştirmede; mesaj konsola yazılır, telefona GİTMEZ (`dev_logged`).
+  - `fcm`: Firebase Cloud Messaging HTTP v1 (app/alerts/fcm.py). Servis hesabı anahtarı
+    (BK_FCM_CREDENTIALS_FILE) olmadan sunucu başlamaz. Anahtar repoya girmez.
 
 Gerçek bir sağlayıcı eklemek için bu dosyadaki Protocol'lerden birini uygulayan sınıf yazılır,
 `QUAKE_FEEDS` / `PUSH_PROVIDERS` tablosuna eklenir ve gereksinimler docs/architecture.md'deki
@@ -79,15 +82,17 @@ class PushResult:
     delivered: int = 0
     failed: int = 0
     error: str | None = None   # kısa, kişisel veri ve belirteç içermeyen açıklama
+    # Sağlayıcının "bu belirteç artık geçersiz" dediği belirteçler; servis devre dışı bırakır
+    invalid_tokens: tuple[str, ...] = ()
 
 
 class PushProvider(Protocol):
     name: str
     configured: bool
 
-    def send(self, recipient_user_ids: list[str], message: PushMessage) -> PushResult:
-        """Kullanıcıların kayıtlı cihazlarına gönderir. Ağ / sağlayıcı hatasında istisna
-        fırlatabilir; çağıran yakalar ve `failed` olarak kaydeder."""
+    def send(self, tokens: list[str], message: PushMessage) -> PushResult:
+        """Cihaz belirteçlerine gönderir. Ağ / sağlayıcı hatasında istisna fırlatabilir;
+        çağıran yakalar ve `failed` olarak kaydeder."""
         ...
 
 
@@ -95,29 +100,35 @@ class NotConfiguredPush:
     name = "none"
     configured = False
 
-    def send(self, recipient_user_ids: list[str], message: PushMessage) -> PushResult:
+    def send(self, tokens: list[str], message: PushMessage) -> PushResult:
         return PushResult(DispatchStatus.NOT_CONFIGURED, failed=0,
                           error="Push sağlayıcısı yapılandırılmamış; bildirim gönderilmedi.")
 
 
 class DevLogPush:
-    """Yalnızca geliştirme: mesajı konsola yazar. Alıcı kimlikleri yazılmaz, yalnızca sayısı."""
+    """Yalnızca geliştirme: mesajı konsola yazar. Belirteçler yazılmaz, yalnızca sayısı."""
 
     name = "log"
     configured = False   # gerçek gönderim değil
 
-    def send(self, recipient_user_ids: list[str], message: PushMessage) -> PushResult:
-        log.warning("[GELİŞTİRME / gönderilmedi] push %d alıcı: %s — %s %s",
-                    len(recipient_user_ids), message.title, message.body, message.data)
+    def send(self, tokens: list[str], message: PushMessage) -> PushResult:
+        log.warning("[GELİŞTİRME / gönderilmedi] push %d cihaz: %s — %s %s",
+                    len(tokens), message.title, message.body, message.data)
         return PushResult(DispatchStatus.DEV_LOGGED)
 
 
+def _fcm(settings: "Settings") -> PushProvider:
+    from .fcm import FcmPush
+
+    return FcmPush.from_settings(settings)
+
+
 QUAKE_FEEDS: dict[str, type] = {"none": NotConfiguredQuakeFeed}
-PUSH_PROVIDERS: dict[str, type] = {"none": NotConfiguredPush, "log": DevLogPush}
-PLANNED = {"afad", "kandilli", "fcm"}   # adı bilinen ama uygulanmamış sağlayıcılar
+PUSH_PROVIDERS: dict[str, object] = {"none": NotConfiguredPush, "log": DevLogPush, "fcm": _fcm}
+PLANNED = {"afad", "kandilli"}   # adı bilinen ama uygulanmamış sağlayıcılar
 
 
-def _check(kind: str, value: str, table: dict[str, type]) -> None:
+def _check(kind: str, value: str, table: dict[str, object]) -> None:
     if value in table:
         return
     if value in PLANNED:
@@ -138,10 +149,18 @@ def check_provider_settings(settings: "Settings") -> None:
         if settings.env == "production":
             return   # validate() üretim sorunları listesinde ayrıca bildirir
         raise InsecureSettings("BK_PUSH_PROVIDER=log yalnızca BK_ENV=development iken kullanılır")
+    if settings.push_provider == "fcm":
+        from .fcm import load_service_account
+
+        try:
+            load_service_account(settings.fcm_credentials_file)
+        except ValueError as e:
+            raise InsecureSettings(str(e)) from None
 
 
 def build_push(settings: "Settings") -> PushProvider:
-    return PUSH_PROVIDERS[settings.push_provider]()
+    factory = PUSH_PROVIDERS[settings.push_provider]
+    return factory(settings) if factory is _fcm else factory()
 
 
 def build_quake_feed(settings: "Settings") -> QuakeFeed:

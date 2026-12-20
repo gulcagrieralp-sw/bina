@@ -20,6 +20,7 @@ from app.models import (
     Event,
     EventKind,
     NotificationDispatch,
+    PushDevice,
     TriggerSource,
 )
 from test_auth import SECRET, _app, db_url  # noqa: F401
@@ -36,11 +37,22 @@ class RecordingPush:
     def __init__(self, fail: bool = False):
         self.fail, self.calls = fail, []
 
-    def send(self, recipient_user_ids, message):
-        self.calls.append((list(recipient_user_ids), message))
+    def send(self, tokens, message):
+        self.calls.append((list(tokens), message))
         if self.fail:
             raise ConnectionError("fcm.example: token=abc123 zaman aşımı")
-        return PushResult(DispatchStatus.SENT, delivered=len(recipient_user_ids))
+        return PushResult(DispatchStatus.SENT, delivered=len(tokens))
+
+
+def tok(name: str) -> str:
+    return f"fcm-test-token-{name}-" + "x" * 20
+
+
+def register_devices(c, sc_) -> None:
+    """Sahnedeki üç sakinin telefonları bildirim belirtecini kaydeder."""
+    for who in ("anne", "baba", "ali"):
+        r = c.put("/v1/me/push-token", json={"token": tok(who)}, headers=sc_[who])
+        assert r.status_code == 200, r.text
 
 
 @pytest.fixture
@@ -65,7 +77,7 @@ def test_providers_default_to_not_connected(client):
 
 
 @pytest.mark.parametrize("kw, msg", [
-    ({"push_provider": "fcm"}, "henüz uygulanmadı"),
+    ({"push_provider": "fcm"}, "BK_FCM_CREDENTIALS_FILE"),
     ({"quake_feed": "afad"}, "henüz uygulanmadı"),
     ({"quake_feed": "kandilli"}, "henüz uygulanmadı"),
     ({"push_provider": "sms"}, "şunlardan biri"),
@@ -103,7 +115,8 @@ def test_manual_start_records_not_configured(client):
     ev = start(client, sc_)
     n = ev["notification"]
     assert n["status"] == "not_configured" and n["provider"] == "none"
-    assert n["recipient_count"] == 3 and n["delivered_count"] == 0     # bebeğin hesabı yok
+    assert n["user_count"] == 3 and n["delivered_count"] == 0     # bebeğin hesabı yok
+    assert n["recipient_count"] == 0                               # kayıtlı cihaz yok
     assert n["template"] == "rollcall_started_v1"
     lst = client.get(f"{sc_['base']}/events/{ev['id']}/notifications", headers=sc_["mh"])
     assert lst.status_code == 200 and [x["status"] for x in lst.json()] == ["not_configured"]
@@ -116,10 +129,13 @@ def test_real_provider_gets_only_counts_and_safe_message(client):
     push = RecordingPush()
     client.app.state.push = push
     sc_ = build_scene(client)
+    register_devices(client, sc_)
     n = start(client, sc_)["notification"]
     assert (n["status"], n["delivered_count"], n["provider"]) == ("sent", 3, "test")
-    (users, msg), = push.calls
-    assert len(users) == len(set(users)) == 3
+    assert (n["recipient_count"], n["user_count"]) == (3, 3)
+    (tokens, msg), = push.calls
+    assert sorted(tokens) == sorted(tok(w) for w in ("anne", "baba", "ali"))
+    assert "fcm-test-token" not in json.dumps(n)
     assert not any(w in json.dumps([msg.title, msg.body, msg.data], ensure_ascii=False)
                    for w in PERSONAL)
 
@@ -127,6 +143,7 @@ def test_real_provider_gets_only_counts_and_safe_message(client):
 def test_provider_failure_is_recorded_and_event_stays_open(client, caplog):
     client.app.state.push = RecordingPush(fail=True)
     sc_ = build_scene(client)
+    register_devices(client, sc_)
     with caplog.at_level(logging.ERROR, logger="bina_karti.alerts"):
         ev = start(client, sc_)
     n = ev["notification"]
@@ -147,12 +164,76 @@ def test_no_recipients(client):
     assert r.json()["notification"]["status"] == "no_recipients"
 
 
+def test_configured_provider_without_devices_is_no_recipients(client):
+    push = RecordingPush()
+    client.app.state.push = push
+    sc_ = build_scene(client)
+    n = start(client, sc_)["notification"]
+    assert n["status"] == "no_recipients" and n["user_count"] == 3
+    assert "cihaz" in n["error"] and push.calls == []
+
+
+# --- cihaz belirteci kaydı -----------------------------------------------------------
+
+def test_push_token_register_move_and_delete(client):
+    sc_ = build_scene(client)
+    t = tok("ortak")
+    assert client.put("/v1/me/push-token", json={"token": t}).status_code == 401
+    assert client.put("/v1/me/push-token", json={"token": "kısa"},
+                      headers=sc_["anne"]).status_code == 422
+    r = client.put("/v1/me/push-token", json={"token": t, "platform": "android"},
+                   headers=sc_["anne"])
+    assert r.status_code == 200
+    assert r.json() == {"registered": True, "platform": "android", "push_configured": False}
+    # Aynı telefonda başka hesap açılırsa belirteç ona geçer; kayıt çoğalmaz
+    assert client.put("/v1/me/push-token", json={"token": t},
+                      headers=sc_["baba"]).status_code == 200
+    with client.app.state.factory() as s:
+        (dev,) = s.scalars(select(PushDevice)).all()
+        baba_id = client.get("/v1/auth/me", headers=sc_["baba"]).json()["id"]
+        assert dev.user_id == baba_id
+    # Başkasının belirtecini silemez (sessizce 204, kayıt kalır)
+    assert client.request("DELETE", "/v1/me/push-token", json={"token": t},
+                          headers=sc_["anne"]).status_code == 204
+    assert count(client, PushDevice) == 1
+    assert client.request("DELETE", "/v1/me/push-token", json={"token": t},
+                          headers=sc_["baba"]).status_code == 204
+    assert count(client, PushDevice) == 0
+
+
+def test_invalid_tokens_are_disabled_and_reenabled(client):
+    class Rejecting(RecordingPush):
+        def send(self, tokens, message):
+            self.calls.append((list(tokens), message))
+            return PushResult(DispatchStatus.PARTIAL, delivered=len(tokens) - 1, failed=1,
+                              error="UNREGISTERED×1", invalid_tokens=(tok("ali"),))
+
+    push = Rejecting()
+    client.app.state.push = push
+    sc_ = build_scene(client)
+    register_devices(client, sc_)
+    ev = start(client, sc_)
+    assert ev["notification"]["status"] == "partial"
+    with client.app.state.factory() as s:
+        dev = s.scalar(select(PushDevice).where(PushDevice.token == tok("ali")))
+        assert dev.disabled_at is not None
+    client.post(f"{sc_['base']}/events/{ev['id']}/close", headers=sc_["mh"])
+    start(client, sc_)
+    assert tok("ali") not in push.calls[1][0] and len(push.calls[1][0]) == 2
+    # Telefon belirteci yeniden bildirince tekrar etkin olur
+    client.put("/v1/me/push-token", json={"token": tok("ali")}, headers=sc_["ali"])
+    with client.app.state.factory() as s:
+        assert s.scalar(select(PushDevice.disabled_at)
+                        .where(PushDevice.token == tok("ali"))) is None
+
+
 # --- yinelenen tetikleme -------------------------------------------------------------
 
 def test_duplicate_triggers_do_not_reopen_or_renotify(client):
     push = RecordingPush()
     client.app.state.push = push
     sc_ = build_scene(client)
+    register_devices(client, sc_)
     with client.app.state.factory() as s:
         b = s.get(Building, sc_["b"]["id"])
         now = datetime.now(timezone.utc)

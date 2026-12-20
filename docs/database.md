@@ -71,6 +71,8 @@ Yeni model `backend/app/models/` altındadır ve tabloları **Alembic** migratio
 | `0003` | `check_ins.apartment_id` (daire için komşu beyanı) |
 | `0004` | `incident_reports` (olay bildirimi) |
 | `0005` | `events.external_ref`, `notification_dispatches` (yoklama bildirimi kaydı) |
+| `0006` | `push_devices` (telefon bildirim belirteci), `notification_dispatches.user_count` |
+| `0007` | `check_ins.latitude` / `longitude` / `location_accuracy_m` (isteğe bağlı konum) |
 
 Uygulama: `alembic -c backend/alembic.ini upgrade head` (bkz. README). Eski prototip tabloları
 (`app/models/tables.py`) `proto_` öneklidir, hâlâ `create_all` ile kurulur ve uç noktalar yeni
@@ -93,6 +95,7 @@ modele taşınınca kaldırılacaktır. İki grup aynı veritabanında çakışm
 | `check_ins` | İstemci UUID'si, `subject_member_id` (kim hakkında) ve `reporter_user_id` + `reporter_role` (kim bildirdi) ayrı. `reported_status`: safe / probably_safe / needs_help / not_in_building. `safe` yalnızca self, household ya da rescue_team'den gelebilir; komşu en fazla `probably_safe` (komşu beyanı). "Yanıt yok" ve otomatik "tehlikede" saklanan durumlar değildir: yoklama ekranında hesaplanır (süre dolunca `danger`, kaynak `system`, doğrulanmamış) ve kişinin cevabı gibi yazılmaz. `apartment_id` (0003): bildirimin ait olduğu daire; komşu beyanı kişi belirtmeden yalnızca daire için olabilir. |
 | `incident_reports` | (0004) Bina olay bildirimi; yoklamadan ayrı. Ayrıntı aşağıda. |
 | `notification_dispatches` | (0005) Yoklama bildirimi gönderim denemesi. Ayrıntı aşağıda. |
+| `push_devices` | (0006) Telefonun FCM belirteci: `user_id` (CASCADE), `token` (benzersiz), `platform`, `last_seen_at`, `disabled_at`. Ayrıntı aşağıda. |
 
 Ortak kurallar:
 
@@ -144,20 +147,29 @@ Ortak kurallar:
 - **Her olay başlangıcında bir satır** yazılır; bildirim gönderilemese de. Olay ile bildirim
   ayrıdır: gönderim başarısız olsa da olay açık kalır.
 - **Alanlar:** `event_id`, `channel` (şimdilik `push`), `template` (`rollcall_started_v1`),
-  `provider` (`none` / `log` / ileride `fcm`), `status`, `recipient_count`, `delivered_count`,
+  `provider` (`none` / `log` / `fcm`), `status`, `recipient_count` (hedeflenen cihaz),
+  `user_count` (0006; binadaki hesaplı sakin), `delivered_count`,
   `failed_count`, `error` (en çok 200 karakter, yalnızca hata türü), `attempted_at`.
 - **`status`:**
   - `not_configured`: sağlayıcı yok; hiçbir şey gönderilmedi. Şu anki varsayılan durum budur.
   - `no_recipients`: binada hesabı olan sakin yok.
   - `dev_logged`: yalnızca geliştirme, konsola yazıldı, telefona gitmedi.
-  - `sent` / `partial` / `failed`: gerçek sağlayıcı sonuçları. `failed` sağlayıcı hata
-    verdiğinde de yazılır. Şu an gerçek sağlayıcı olmadığından `sent` / `partial` üretilmez.
+  - `sent` / `partial` / `failed`: FCM sonuçları. `failed` sağlayıcı hata verdiğinde de yazılır.
 - **Kişisel veri saklanmaz:** alıcı listesi, kullanıcı kimlikleri, cihaz belirteçleri ve
   mesaj metni yazılmaz; yalnızca sayılar. Metin `template` adıyla koddan bulunur.
 - **Kısıt** `counts_valid`: sayılar negatif olamaz, iletilen + başarısız ≤ alıcı.
 - **Yineleme:** Yinelenen tetikleme yeni olay açmadığı için yeni satır da yazılmaz.
-- **Bilinen sınır:** Yeniden deneme yok; her olayda tek deneme. Cihaz push belirteci tablosu
-  henüz yok (gerçek push için gerekli; bkz. `docs/architecture.md`).
+- **Bilinen sınır:** Yeniden deneme yok; her olayda tek deneme.
+
+### Cihaz belirteci kararları (`push_devices`, 0006)
+
+- **Belirteç düz metin saklanır:** FCM'ye göndermek için gerçek değer gerekir (özet yetmez).
+  Hiçbir API yanıtında, gönderim kaydında ve günlükte yer almaz.
+- **Belirteç benzersiz:** Aynı telefonda başka hesap açılırsa satır yeni hesaba geçer; eski
+  hesaba bildirim gitmez.
+- **Geçersiz belirteç silinmez, `disabled_at` dolar:** FCM `UNREGISTERED` vb. derse bir daha
+  kullanılmaz; telefon aynı belirteci yeniden bildirirse etkinleşir.
+- **Kullanıcı silinince** cihaz kayıtları da silinir (`ON DELETE CASCADE`).
 
 ## Migration'ı uygulama
 

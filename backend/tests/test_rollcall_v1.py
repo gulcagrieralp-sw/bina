@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -302,3 +303,40 @@ def test_team_access_ends_with_event(client, scene):
     assert r.status_code == 201 and r.json()["source"] == "rescue_team"
     client.post(f"{sc_['base']}/events/{ev['id']}/close", headers=sc_["mh"])
     assert client.get(f"{sc_['base']}/roll-call", headers=th).status_code == 403
+
+
+# --- konumlu bildirim ve harita ------------------------------------------------------
+
+def test_location_is_optional_and_map_shows_points_without_names(client):
+    sc_ = build_scene(client)
+    ids = sc_["ids"]
+    url = f"{sc_['base']}/roll-call/map"
+    # Bina konumu yokken: yanıt verilmeyenler yerleştirilemez
+    start(client, sc_)
+    m = client.get(url, headers=sc_["mh"]).json()
+    assert m["points"] == [] and m["unplaced"] == 4
+    client.patch(sc_["base"], json={"latitude": 40.7569, "longitude": 30.3781},
+                 headers=sc_["mh"])
+    r = checkin(client, sc_, "anne", ids["Anne"], "safe",
+                location={"latitude": 40.7581, "longitude": 30.3792, "accuracy_m": 12})
+    assert r.status_code == 201 and r.json()["location_shared"] is True
+    r = checkin(client, sc_, "baba", ids["Baba"], "needs_help", note="Merdiven çöktü")
+    assert r.json()["location_shared"] is False
+    assert checkin(client, sc_, "anne", ids["Anne"], "safe",
+                   location={"latitude": 95, "longitude": 30}).status_code == 422
+
+    m = client.get(url, headers=sc_["mh"])
+    assert m.status_code == 200
+    body = m.json()
+    assert body["building"]["latitude"] == 40.7569 and body["unplaced"] == 0
+    by = {(p["status"], p["location_source"]) for p in body["points"]}
+    assert ("safe", "shared") in by and ("needs_help", "building") in by
+    shared = next(p for p in body["points"] if p["location_source"] == "shared")
+    assert (shared["latitude"], shared["accuracy_m"]) == (40.7581, 12)
+    assert body["summary"]["safe"] == 1 and body["summary"]["needs_help"] == 1
+    text = json.dumps(body, ensure_ascii=False)
+    for w in NAMES + ("Merdiven",):
+        assert w not in text
+    # Sakin başkalarının konumunu göremez; ekip aktif olayda görür
+    assert client.get(url, headers=sc_["anne"]).status_code == 403
+    assert client.get(url, headers=team(client)).status_code == 200

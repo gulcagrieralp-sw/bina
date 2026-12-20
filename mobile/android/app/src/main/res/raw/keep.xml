@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sürüm derlemesinde kullanılmıyor gibi görünen ses dosyası silinmesin:
+     FCM bildirimi bu sesi adıyla ("rollcall_alarm") ister. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/rollcall_alarm" />

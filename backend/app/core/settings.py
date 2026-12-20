@@ -66,7 +66,10 @@ class Settings:
     rollcall_danger_minutes: int = 15
     # --- Dış sağlayıcılar (app/alerts) ---
     # Gerçek entegrasyon yok: varsayılan "none" (bağlı değil). Bkz. docs/architecture.md.
-    push_provider: str = "none"           # none | log (yalnızca development: konsola yazar)
+    push_provider: str = "none"           # none | log (yalnızca development) | fcm
+    # FCM servis hesabı JSON dosyasının yolu (Firebase konsolu → Hizmet hesapları). Repoya
+    # konmaz; yalnızca BK_PUSH_PROVIDER=fcm iken okunur.
+    fcm_credentials_file: str | None = None
     quake_feed: str = "none"              # none (AFAD / Kandilli uygulanmadı)
 
     @property
@@ -131,5 +134,6 @@ class Settings:
             rollcall_danger_minutes=_int("BK_ROLLCALL_DANGER_MINUTES",
                                          cls.rollcall_danger_minutes),
             push_provider=os.environ.get("BK_PUSH_PROVIDER", "none").strip().lower(),
+            fcm_credentials_file=os.environ.get("BK_FCM_CREDENTIALS_FILE") or None,
             quake_feed=os.environ.get("BK_QUAKE_FEED", "none").strip().lower(),
         )

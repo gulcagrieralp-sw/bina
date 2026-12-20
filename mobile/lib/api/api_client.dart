@@ -57,6 +57,63 @@ class ApiUser {
   final String? displayName;
 }
 
+/// Sakinin bağlı olduğu hane (POST /v1/join, GET /v1/me/households).
+/// Yalnızca kendi hanesi; başka kişinin bilgisi yoktur.
+class MyHousehold {
+  MyHousehold({
+    required this.householdId,
+    required this.myMemberId,
+    required this.myRole,
+    required this.buildingId,
+    required this.buildingName,
+    required this.district,
+    required this.province,
+    required this.apartmentNumber,
+    required this.floorNumber,
+    this.floorLabel,
+    required this.memberCount,
+  });
+
+  factory MyHousehold.fromJson(Map<String, dynamic> j) {
+    final b = j['building'] as Map<String, dynamic>;
+    final a = j['apartment'] as Map<String, dynamic>;
+    final addr = b['address'] as Map<String, dynamic>;
+    return MyHousehold(
+      householdId: j['household_id'] as String,
+      myMemberId: j['my_member_id'] as String,
+      myRole: j['my_role'] as String,
+      buildingId: b['id'] as String,
+      buildingName: b['name'] as String,
+      district: addr['district'] as String,
+      province: addr['province'] as String,
+      apartmentNumber: a['apartment_number'] as String,
+      floorNumber: a['floor_number'] as int,
+      floorLabel: a['floor_label'] as String?,
+      memberCount: j['member_count'] as int,
+    );
+  }
+
+  final String householdId;
+  final String myMemberId; // yoklamada "kendim" için
+  final String myRole; // manager (hane yöneticisi) | member | dependent
+  final String buildingId;
+  final String buildingName;
+  final String district;
+  final String province;
+  final String apartmentNumber;
+  final int floorNumber;
+  final String? floorLabel;
+  final int memberCount;
+
+  /// "Zemin", "Bodrum" gibi etiket varsa o; yoksa "3. kat".
+  String get floorText => floorLabel ?? (floorNumber == 0 ? 'Zemin' : '$floorNumber. kat');
+}
+
+/// Daire kodunu sunucuya göndermeden önce düzenler: boşluk ve tire atılır,
+/// büyük harfe çevrilir. Sunucu da aynı düzenlemeyi yapar.
+String normalizeJoinCode(String raw) =>
+    raw.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+
 /// Belirteç deposu. Uygulamada telefonun güvenli deposu; testlerde bellek.
 abstract class TokenStore {
   Future<String?> read(String key);
@@ -103,6 +160,7 @@ class ApiClient {
   final TokenStore _storage;
 
   String? _staffAccess;
+  String? _deviceAccess;
   ApiUser? staffUser;
   ApiUser? deviceUser;
 
@@ -116,6 +174,7 @@ class ApiClient {
       try {
         final t = await _post('/v1/auth/refresh', {'refresh_token': saved});
         await _storage.write(_deviceKey, t['refresh_token'] as String);
+        _deviceAccess = t['access_token'] as String;
         return deviceUser = ApiUser.fromJson(t['user'] as Map<String, dynamic>);
       } on ApiException catch (e) {
         if (e.statusCode != 401) rethrow;
@@ -124,7 +183,52 @@ class ApiClient {
     }
     final t = await _post('/v1/auth/device', null);
     await _storage.write(_deviceKey, t['refresh_token'] as String);
+    _deviceAccess = t['access_token'] as String;
     return deviceUser = ApiUser.fromJson(t['user'] as Map<String, dynamic>);
+  }
+
+  // --- Sakin: daire koduyla katılma ----------------------------------------------
+
+  /// Daire kodunu sunucuda doğrular ve kişiyi o dairenin hanesine ekler.
+  /// Yanlış / süresi dolmuş kod: ApiException(404); çok deneme: 429;
+  /// zaten üyeyse: 409. Kişisel veri gönderilmez (isim isteğe bağlı).
+  Future<MyHousehold> joinApartment(String code, {String? displayName}) async {
+    final j = await _asResident('POST', '/v1/join', {
+      'code': normalizeJoinCode(code),
+      if (displayName != null && displayName.trim().isNotEmpty)
+        'display_name': displayName.trim(),
+    });
+    return MyHousehold.fromJson(j as Map<String, dynamic>);
+  }
+
+  /// Bu cihazın bağlı olduğu haneler.
+  Future<List<MyHousehold>> myHouseholds() async {
+    final j = await _asResident('GET', '/v1/me/households');
+    return [
+      for (final h in j as List) MyHousehold.fromJson(h as Map<String, dynamic>)
+    ];
+  }
+
+  /// Bu telefonun FCM bildirim belirtecini sunucuya kaydeder (PUT /v1/me/push-token).
+  /// Döner: sunucuda gerçek push sağlayıcısı yapılandırılmış mı.
+  Future<bool> registerPushToken(String token) async {
+    final j = await _asResident('PUT', '/v1/me/push-token',
+        {'token': token, 'platform': 'android'}) as Map<String, dynamic>;
+    return j['push_configured'] as bool? ?? false;
+  }
+
+  /// Sakin cihazı oturumuyla istek. Oturum yoksa ya da süresi dolduysa
+  /// cihaz oturumunu yenileyip bir kez daha dener.
+  Future<Object?> _asResident(String method, String path,
+      [Map<String, dynamic>? body]) async {
+    if (_deviceAccess == null) await ensureDevice();
+    try {
+      return await _request(method, path, body, _deviceAccess);
+    } on ApiException catch (e) {
+      if (e.statusCode != 401) rethrow;
+      await ensureDevice();
+      return _request(method, path, body, _deviceAccess);
+    }
   }
 
   // --- Yönetici / ekip: e-posta + şifre ----------------------------------------
@@ -169,14 +273,114 @@ class ApiClient {
   /// Yönetici/ekip oturumuyla istek. 401 gelirse bir kez yenileyip tekrar dener.
   Future<Map<String, dynamic>> authorized(String method, String path,
       [Map<String, dynamic>? body]) async {
+    final data = await _asStaff(method, path, body);
+    return data is Map<String, dynamic> ? data : <String, dynamic>{};
+  }
+
+  /// Yönetici / ekip oturumuyla istek; liste dönen uçlar için de çalışır.
+  Future<Object?> _asStaff(String method, String path,
+      [Map<String, dynamic>? body]) async {
     _staffAccess ??= await _refreshStaff();
     try {
-      return await _send(method, path, body, _staffAccess);
+      return await _request(method, path, body, _staffAccess);
     } on ApiException catch (e) {
       if (e.statusCode != 401) rethrow;
       _staffAccess = await _refreshStaff();
-      return _send(method, path, body, _staffAccess);
+      return _request(method, path, body, _staffAccess);
     }
+  }
+
+  // --- Demo akışı: yönetici ------------------------------------------------------
+
+  /// Binayı katları ve daireleriyle tek istekte oluşturur (POST /v1/buildings).
+  Future<Map<String, dynamic>> createBuilding(Map<String, dynamic> body) =>
+      authorized('POST', '/v1/buildings', body);
+
+  /// Kodu olmayan tüm dairelere katılım kodu üretir. Her öğe:
+  /// {apartment_id, apartment_number, code: "ABCD-EFGH", expires_at}
+  Future<List<Map<String, dynamic>>> issueJoinCodes(String buildingId) async {
+    final j = await _asStaff('POST', '/v1/buildings/$buildingId/join-codes',
+        {'only_missing': true});
+    return [for (final x in j as List) x as Map<String, dynamic>];
+  }
+
+  /// Yöneticinin binaları (GET /v1/buildings/mine).
+  Future<List<Map<String, dynamic>>> myBuildings() async {
+    final j = await _asStaff('GET', '/v1/buildings/mine');
+    return [for (final x in j as List) x as Map<String, dynamic>];
+  }
+
+  /// Dairelerin kayıt durumu (registered: o daireye biri katıldı mı).
+  Future<List<Map<String, dynamic>>> buildingApartments(String buildingId) async {
+    final j = await _asStaff('GET', '/v1/buildings/$buildingId/apartments');
+    return [for (final x in j as List) x as Map<String, dynamic>];
+  }
+
+  /// Demo deprem: sunucu geliştirme modundaysa "simüle resmî tetikleme"
+  /// (is_simulated: true). Değilse yönetici olayı elle başlatır. Aktif olay
+  /// varsa sunucu 409 döner; o zaman mevcut olay kullanılır.
+  Future<Map<String, dynamic>> startDemoQuake(String buildingId) async {
+    try {
+      return await authorized(
+          'POST', '/v1/dev/buildings/$buildingId/simulated-trigger', {
+        'kind': 'earthquake',
+        'external_ref': 'demo-${DateTime.now().millisecondsSinceEpoch}',
+      });
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+    }
+    try {
+      return await authorized(
+          'POST', '/v1/buildings/$buildingId/events', {'kind': 'earthquake'});
+    } on ApiException catch (e) {
+      if (e.statusCode != 409) rethrow;
+      final a = await authorized('GET', '/v1/buildings/$buildingId/events/active');
+      return a['event'] as Map<String, dynamic>;
+    }
+  }
+
+  Future<void> closeEvent(String buildingId, String eventId) =>
+      authorized('POST', '/v1/buildings/$buildingId/events/$eventId/close');
+
+  /// Yönetici / ekip haritası: isimsiz kişi noktaları + özet.
+  Future<Map<String, dynamic>> rollCallMap(String buildingId) =>
+      authorized('GET', '/v1/buildings/$buildingId/roll-call/map');
+
+  // --- Demo akışı: sakin ---------------------------------------------------------
+
+  /// Binadaki aktif olay (yoksa null). Sakin cihazı oturumuyla.
+  Future<Map<String, dynamic>?> activeEvent(String buildingId) async {
+    final j = await _asResident('GET', '/v1/buildings/$buildingId/events/active')
+        as Map<String, dynamic>;
+    return j['event'] as Map<String, dynamic>?;
+  }
+
+  /// Yoklama bildirimi. [location] yalnızca kişi "konumumla gönder" seçtiyse.
+  /// [id] telefonda üretilir; aynı bildirim tekrar gönderilirse iki kez sayılmaz.
+  Future<Map<String, dynamic>> submitCheckIn({
+    required String id,
+    required String buildingId,
+    required String memberId,
+    required String status, // safe | needs_help | not_in_building
+    String? note,
+    double? latitude,
+    double? longitude,
+    double? accuracyM,
+  }) async {
+    final j = await _asResident('POST', '/v1/buildings/$buildingId/check-ins', {
+      'id': id,
+      'subject_member_id': memberId,
+      'status': status,
+      if (note != null && note.isNotEmpty) 'note': note,
+      if (latitude != null && longitude != null)
+        'location': {
+          'latitude': latitude,
+          'longitude': longitude,
+          if (accuracyM != null) 'accuracy_m': accuracyM,
+        },
+      'reported_at': DateTime.now().toUtc().toIso8601String(),
+    });
+    return j as Map<String, dynamic>;
   }
 
   Future<String> _refreshStaff() async {
@@ -203,8 +407,14 @@ class ApiClient {
   Future<Map<String, dynamic>> _post(String path, Map<String, dynamic>? body) =>
       _send('POST', path, body, null);
 
-  Future<Map<String, dynamic>> _send(
-      String method, String path, Map<String, dynamic>? body, String? access) async {
+  Future<Map<String, dynamic>> _send(String method, String path,
+      Map<String, dynamic>? body, String? access) async {
+    final data = await _request(method, path, body, access);
+    return data is Map<String, dynamic> ? data : <String, dynamic>{};
+  }
+
+  Future<Object?> _request(String method, String path,
+      Map<String, dynamic>? body, String? access) async {
     final req = http.Request(method, Uri.parse('$baseUrl$path'));
     req.headers['Accept'] = 'application/json';
     if (access != null) req.headers['Authorization'] = 'Bearer $access';
@@ -222,9 +432,7 @@ class ApiClient {
     }
     final text = utf8.decode(res.bodyBytes);
     final data = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      return data is Map<String, dynamic> ? data : <String, dynamic>{};
-    }
+    if (res.statusCode >= 200 && res.statusCode < 300) return data;
     throw ApiException(res.statusCode, _message(res.statusCode, data));
   }
 

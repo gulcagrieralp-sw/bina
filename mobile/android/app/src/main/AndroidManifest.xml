@@ -1,6 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Bina Kartı sunucusuna bağlanmak için -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Android 13+: yoklama bildirimini göstermek için (uygulama ilk açılışta izin ister) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Yönetici bina konumunu seçerken ve sakin "konumumla gönder" dediğinde; arka planda değil -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <application
         android:label="bina_karti"
         android:name="${applicationName}"
