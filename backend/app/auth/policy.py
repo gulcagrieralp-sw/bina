@@ -63,7 +63,10 @@ class Action(StrEnum):
     STATUS_VIEW = "status.view"                  # bina durum ekranı (yoklama özeti)
     CHECKIN_SUBMIT = "checkin.submit"            # yoklama bildirimi (kendisi / hanesi)
     NEIGHBOR_STATEMENT = "neighbor.statement"    # komşu beyanı (en fazla "muhtemelen güvende")
-    TEAM_SUMMARY_VIEW = "team.summary"           # ekip özeti / devir
+    TEAM_SUMMARY_VIEW = "team.summary"           # ekip öncelik özeti / devir
+    INCIDENT_REPORT = "incident.report"          # olay bildirimi (hasar, çökme, ses...)
+    INCIDENT_VIEW = "incident.view"              # binanın olay bildirimleri listesi
+    INCIDENT_VERIFY = "incident.verify"          # olay bildirimini teyit et / reddet
     ACCESS_LOG_VIEW = "access_log.view"          # binanın erişim kaydı
 
 
@@ -93,6 +96,16 @@ ACCESS_RULES: dict[Action, Rule] = {
     Action.TEAM_SUMMARY_VIEW: Rule(
         {_T: View.TEAM}, needs_active_event=frozenset({_T}), logged=frozenset({_T})),
     Action.ACCESS_LOG_VIEW: Rule({_M: View.FULL_ADMIN}),
+    # Binayla ilişkisi olmayan yakındaki kullanıcı da bildirebilir; o yol uç noktada ayrıca
+    # (konum + mesafe + sıklık sınırı) denetlenir: app/api/incidents_v1.py
+    Action.INCIDENT_REPORT: Rule(
+        {_M: View.FULL_ADMIN, _R: View.RESIDENT, _T: View.TEAM},
+        needs_active_event=frozenset({_T}), logged=frozenset({_T})),
+    Action.INCIDENT_VIEW: Rule(
+        {_M: View.FULL_ADMIN, _R: View.RESIDENT, _T: View.TEAM},
+        needs_active_event=frozenset({_T}), logged=frozenset({_T})),
+    Action.INCIDENT_VERIFY: Rule(
+        {_T: View.TEAM}, needs_active_event=frozenset({_T}), logged=frozenset({_T})),
 }
 
 # Bina dışı, kişinin kendi verisi: yalnızca sahibi (rol fark etmez). Başkasınınkine erişim yok.

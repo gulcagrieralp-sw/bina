@@ -23,47 +23,100 @@ Mobil istemci manifesti ve Android platform dosyaları hazırdır. Flutter SDK g
 
 ### Backend (FastAPI)
 
-Backend Firebase kullanmaz: FastAPI + SQLAlchemy. Demoda veritabanı laptoptaki SQLite dosyasıdır
-(`data/binakarti.db`), bulutta aynı kod Postgres ile çalışır (`DATABASE_URL`). Ayrıntı:
-`docs/architecture.md`. Tüm komutlar repo kökünden çalıştırılır:
+Backend Firebase kullanmaz: FastAPI + SQLAlchemy + Alembic. Yerelde veritabanı SQLite dosyasıdır
+(`data/binakarti.db`); aynı kod Postgres ile de çalışır (`DATABASE_URL`). Ayrıntı:
+`docs/architecture.md`.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env
-.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head
-.\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
-```
+#### Yerelde başlatma (Windows, repo kökünden)
 
-API belgesi: http://localhost:8000/docs. Telefon aynı ağdaysa laptopun IP adresiyle bağlanır
-(`http://LAPTOP-IP:8000`). İlk açılışta veritabanı boşsa sentetik `data/seed.json` yüklenir;
-`POST /demo/reset` demoyu baştan başlatır. Gerçek sırları repoya eklemeyin.
+1. Sanal ortam ve paketler (Python 3.12):
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python -m pip install -r requirements.txt
+   ```
+2. Ayar dosyası. `.env` git'e girmez; gerçek sır repoya yazılmaz:
+   ```powershell
+   copy .env.example .env
+   .\.venv\Scripts\python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+   Çıkan değeri `.env` içindeki `BK_SECRET_KEY=` satırına yazın.
+3. Veritabanı tablolarını kurun (migration'lar `0001`–`0005`). Kod güncellendikçe tekrar
+   çalıştırın; zaten güncelse bir şey yapmaz:
+   ```powershell
+   .\.venv\Scripts\alembic -c backend\alembic.ini upgrade head
+   ```
+4. Sunucuyu başlatın:
+   ```powershell
+   .\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
+   ```
+5. Kontrol ve API belgesi:
+   - Sağlık: http://localhost:8000/health
+   - Etkileşimli API belgesi (Swagger): http://localhost:8000/docs
+   - Uç noktaların yazılı sözleşmesi ve örnek JSON'lar: `docs/api.md`
 
-Kimlik: `/v1/auth` (bkz. `docs/auth.md`). Demo için şifresiz giriş istenirse `.env` içinde
-`BK_DEV_AUTH=1` yapın (yalnızca `BK_ENV=development` iken çalışır). Ekip hesabı açmak:
+Telefon ya da emülatör:
+- Android emülatörü sunucuya `http://10.0.2.2:8000` ile ulaşır (uygulamanın varsayılanı).
+- Aynı Wi-Fi'deki telefon laptopun IP adresiyle bağlanır: `http://LAPTOP-IP:8000`.
 
+Demo kolaylıkları yalnızca geliştirmede açılır:
+- `BK_DEV_AUTH=1` → şifresiz demo girişi ve simüle tetikleme. Yalnızca `BK_ENV=development`
+  iken çalışır.
+- `BK_DEMO=1` → eski prototip demo uçları. İlk açılışta sentetik `data/seed.json` yüklenir.
+- `BK_ENV=production` iken bunlar açıksa sunucu başlamaz.
+
+Ekip hesabı uygulamadan açılamaz; komut satırından açılır:
 ```powershell
 cd backend; ..\.venv\Scripts\python -m app.auth.cli create-user --role rescue_team --email ekip@ornek.test
 ```
 
 Testler (algoritma + API):
-
 ```powershell
 .\.venv\Scripts\python -m pytest -q
 ```
 
+#### Backend'de ne var, ne yok
+
+Uygulanmış ve testli (`/v1`; ayrıntı `docs/api.md`):
+- **Kimlik:** sakin şifresiz cihaz kaydı, yönetici e-posta + şifre (scrypt), ekip hesabı
+  komut satırından, belirteç yenileme ve kilitleme. Bina bazında yetki (`docs/auth.md`).
+- **Bina:** bina, kat, daire (katta farklı daire sayısı), daire kodu (yalnızca özeti saklanır).
+- **Hane:** daire koduyla katılma, hane üyeleri (telefonsuz bebek / çocuk dahil), ek adres ve
+  aktif konum.
+- **Yoklama:**
+  - Olayı yönetici elle başlatır.
+  - Kişi kendisi ya da hanesi adına güvende / yardım lazım / binada değil bildirir.
+  - Komşu beyanı ayrı tutulur ve doğrulanmamış görünür.
+  - Geçmiş korunur.
+  - "Yanıt yok" ve süre dolunca otomatik "tehlikede" ekranda hesaplanır, kaydedilmez.
+- **Olay bildirimi ve ekip:** yakın bina arama; ağır hasar / çökme / ses / kişi çıkarıldı / ekip
+  binada bildirimi; ekip teyidi; isim, telefon ve sağlık bilgisi içermeyen ekip öncelik özeti.
+- **Yoklama bildirimi servis sınırı:**
+  - Olay açılınca bildirim denenir ve sonucu kaydedilir.
+  - Aynı tetikleme ikinci kez olay açmaz.
+  - Sağlayıcıların gerçek durumu `GET /v1/system/integrations` ile okunur.
+
+Uygulanmamış (bağlıymış gibi gösterilmemeli):
+- **Gerçek deprem algılama:** AFAD / Kandilli akışı yok. Olay yalnızca elle (ya da geliştirmede
+  simüle) başlar.
+- **Push bildirimi:** FCM yok, telefona bildirim gitmez. Varsayılan sağlayıcı `none`; her
+  deneme `not_configured` olarak kaydedilir. Cihaz push belirteci kaydı ve yeniden deneme de yok.
+- **Diğer:** sağlık bilgisi ve onay uçları, toplanma alanları, canlı yayının (WebSocket) yeni
+  `/v1` uçlarına bağlanması.
+- **Eski prototip uçları:** `/v1` olmayan yollar (ör. `/buildings/{id}/state`, `/demo/*`) eski
+  prototipten taşınan, ayrı `proto_` tablolarını kullanan geçici uçlardır. Yeni uçlarla veri
+  paylaşmazlar.
+
 | Klasör | İçerik |
 |---|---|
-| `backend/app/api/` | Uç noktalar (router'lar) ve WebSocket |
-| `backend/app/services/` | İş kuralları: bina, hane, yoklama, görünürlük |
+| `backend/app/api/` | Uç noktalar; `*_v1.py` yeni API, diğerleri eski prototip |
+| `backend/app/alerts/` | Olay tetikleme servisi, bildirim metni, deprem akışı / push sağlayıcı arayüzleri |
+| `backend/app/auth/` | Kimlik doğrulama, bina erişim kuralları, ekip görünümü süzgeci (bkz. `docs/auth.md`) |
 | `backend/app/models/` | Yeni veri modeli (Alembic ile kurulur); `tables.py` eski prototip tabloları (geçici) |
-| `backend/app/auth/` | Kimlik doğrulama, roller, bina erişim kuralları, ekip görünümü süzgeci (bkz. `docs/auth.md`) |
-| `backend/app/db/` | Taban, bağlantı, daire kodu özeti |
+| `backend/app/schemas/` | İstek / yanıt şemaları (Pydantic); `v1.py`, `rollcall_v1.py`, `incidents_v1.py` |
+| `backend/app/services/` | Eski prototipin iş kuralları |
+| `backend/app/db/`, `backend/app/core/` | Taban, bağlantı, daire kodu özeti; ayarlar, saat, seed |
 | `backend/migrations/` | Alembic migration'ları (bkz. `docs/database.md`) |
-| `backend/app/schemas/requests.py` | Gelen isteklerin doğrulaması (Pydantic) |
-| `backend/app/core/` | Ayarlar, veritabanı bağlantısı, güvenlik, saat, seed |
 | `algorithm/engine/` | A–G algoritmaları (tetikleme, birleştirme, öncelik…); `config.py` eşikleri |
-| `algorithm/models/domain.py` | Algoritmanın ortak tipleri (durumlar, roller) |
 
 ## Kapsam notu
 
@@ -72,12 +125,12 @@ Bu prototip profesyonel arama kurtarma kararlarının yerine geçmez. Yalnızca 
 ## Ekran akışı durumu
 
 1. Rol seçimi — hazır.
-2. Bina yöneticisi giriş/kayıt — arayüz ve form doğrulaması hazır; Firebase kimlik doğrulaması bağlı değil. UI testi için geçerli form 3. ekrana ilerler.
+2. Bina yöneticisi giriş/kayıt — sunucuya bağlı (`/v1/auth/register`, `/v1/auth/login`); sunucuya ulaşılamazsa çevrimdışı demo seçeneği sunulur. Karşılama ekranı sunucu bağlantı durumunu gösterir. Başarılı giriş 3. ekrana ilerler.
 3. Bina oluşturma — arayüz ve form doğrulaması hazır; bina bilgileri kaydedilmez, harita düğmesi örnek etkileşimdir.
 4. Daire oluşturma — katlara otomatik dağıtım, daire kodu üretme/kopyalama ve yön/cephe düzenleme hazır. Veriler bellekte tutulur.
 5. Hane yönetimi — daire seçimi, sakin ekleme/listeleme/silme ve sayaçlar hazır. Veriler bellekte tutulur.
 
-Firebase/Firestore bağlantısı yoktur; uygulama kapanınca daire, katılım kodu ve sakin kayıtları kaybolur.
+Bu ekranlar henüz sunucuya bağlı değildir (backend'de karşılık gelen `/v1` uçları hazır); uygulama kapanınca daire, katılım kodu ve sakin kayıtları kaybolur.
 
 6. Yönetici paneli — Ekran 5 tamamlanınca bina adı, daireler ve sakinler bellekte aktarılır. Sayaçlar gerçek oturum verisinden hesaplanır; Hane ve sakin yönetimi ile Katılım kodları araçları aynı veriyi gösterir.
 

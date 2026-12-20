@@ -16,25 +16,33 @@ from .enums import (
     AuthMethod,
     BuildingStatus,
     ConsentKind,
+    DispatchStatus,
     EventKind,
     EventStatus,
     Facade,
     HouseholdRole,
+    IncidentKind,
+    IncidentSource,
     LocationMode,
     ReportedStatus,
     ReporterRole,
     SessionKind,
     TriggerSource,
     UserRole,
+    Verification,
     WindowView,
 )
 from .event import CheckIn, Event
 from .household import Household, HouseholdMember
+from .incident import IncidentReport
+from .notification import NotificationDispatch
 from .user import User
 
 __all__ = [
     "Base", "User", "Building", "Floor", "Apartment", "Household", "HouseholdMember",
     "Address", "ActiveLocation", "Consent", "Event", "CheckIn", "AuthSession", "AccessLog",
+    "NotificationDispatch", "DispatchStatus",
+    "IncidentReport", "IncidentKind", "IncidentSource", "Verification",
     "AddressKind", "AgeGroup", "AuthMethod", "BuildingStatus", "ConsentKind", "EventKind",
     "EventStatus", "Facade", "HouseholdRole", "LocationMode", "ReportedStatus", "ReporterRole",
     "SessionKind", "TriggerSource", "UserRole", "WindowView",

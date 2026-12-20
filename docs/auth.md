@@ -77,8 +77,16 @@ Tablodaki kısaltmalar:
 | Durum ekranı (yoklama özeti) | Yalnızca kayıt durumu (kişi yok) | Kendi hanesi tam, komşular isimsiz | olayda, kayıtlı, ekip görünümü |
 | Yoklama bildirimi | — | olayda | olayda, kayıtlı |
 | Komşu beyanı ("muhtemelen güvende") | — | olayda | — |
-| Ekip özeti / devir | — | — | olayda, kayıtlı |
+| Ekip öncelik özeti / devir | — | — | olayda, kayıtlı |
+| Olay bildirimi (hasar, çökme, ses...) | ✔ | ✔ | olayda, kayıtlı |
+| Olay bildirimlerini listeleme | ✔ | ✔ | olayda, kayıtlı |
+| Olay bildirimini teyit / ret | — | — | olayda, kayıtlı |
 | Erişim kaydını görme | ✔ | — | — |
+
+Binayla ilişkisi olmayan kullanıcı yalnızca iki şey yapabilir:
+- Yakın bina araması (`POST /v1/buildings/nearby`, giriş gerekir; konum saklanmaz).
+- Binaya en çok 150 m uzaktaysa olay bildirimi (`source: "nearby_user"`, teyitsiz, saatte en çok
+  20). Bildirim listesini göremez. Ekip bu yolu kullanamaz: olay yoksa binaya hiç giremez.
 
 Bina dışı ve kişinin kendisine ait veriye yalnızca sahibi erişir: adresler, aktif konum, onaylar, `/v1/auth/me`.
 
@@ -107,7 +115,7 @@ Ekibe dönen kişi satırında **yalnızca** şu alanlar bulunur:
 
 Ek kurallar:
 - `needs_assistance` yalnızca sağlık onayı verilmişse doğru olabilir. Hangi hastalık ya da cihaz olduğu gösterilmez.
-- "Yanıt yok" durumu `no_response` olarak ayrı tutulur. Tehlike anlamına gelmez.
+- "Yanıt yok" (`no_response`) kaydedilmez. Süre dolunca yoklama ekranı kişiyi otomatik `danger` (kaynak `system`, doğrulanmamış) gösterir; bu da kaydedilmez ve bildirim gelince kalkar.
 
 ## Ortam değişkenleri
 

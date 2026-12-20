@@ -1,6 +1,18 @@
 # API notları
 
-Sunucu: FastAPI (`backend/app`). Canlı belge: sunucu çalışırken `/docs`. Zamanlar UTC döner.
+Sunucu: FastAPI (`backend/app`). Canlı belge: sunucu çalışırken http://localhost:8000/docs
+(başlatma adımları README'de). Zamanlar UTC döner.
+
+Yeni API (`/v1`) bölümleri:
+
+| Bölüm | Durum |
+|---|---|
+| Kimlik (`/v1/auth`) | Uygulandı |
+| Bina ve sakin | Uygulandı |
+| Olay ve yoklama | Uygulandı; olay yalnızca elle başlar |
+| Yakın bina, olay bildirimi, ekip öncelik özeti | Uygulandı |
+| Yoklama bildirimi ve dış sağlayıcılar | Servis sınırı ve kayıt uygulandı; **gerçek push ve deprem akışı bağlı değil** |
+| Sağlık bilgisi / onay, push belirteci kaydı | Uygulanmadı (aşağıda "Planlanan") |
 
 Yeni kimlik katmanı (`/v1/auth`) — ayrıntı, roller ve bina erişim tablosu: `docs/auth.md`.
 Tüm yeni uç noktalar `Authorization: Bearer <erişim belirteci>` ister.
@@ -238,6 +250,355 @@ Yanıt `200`:
  "selected_at": "2026-12-20T12:49:40Z", "valid_until": null}
 ```
 
+## Olay ve yoklama (/v1)
+
+Uyulan ilkeler:
+- **Bildirimler yalnızca eklenir.** Yeni bildirim eskisini değiştirmez. Gösterilen durum, kayıtlardan hesaplanır: aynı kişi için en son güvenilir bildirim (kişinin kendisi, hanesi ya da ekip) geçerlidir. Geçmiş, `GET /v1/households/{id}/check-ins` ile görülür.
+- **Komşu beyanı** ayrı bir kayıttır:
+  - Kaynağı `source: "neighbor"`, değeri `verified: false` olur.
+  - En fazla `probably_safe` olabilir; komşu "güvende" ya da "binada değil" diyemez (veritabanı da engeller).
+  - Kişinin kendi bildirimi gelince o geçerli olur; komşu beyanı silinmez.
+- **Yanıt yok ve otomatik "tehlikede"** (ikisi de hesaplanır, **kaydedilmez**; kişinin cevabı sayılmaz):
+  - Hakkında hiç bilgi yoksa durum önce `no_response` (yanıt yok) gösterilir.
+  - Olay başladıktan `BK_ROLLCALL_DANGER_MINUTES` (varsayılan 15) dakika sonra hâlâ hiçbir bilgi yoksa durum `danger` (tehlikede) gösterilir. Kaynağı `system`, `verified: false` olur; ekranda "otomatik, doğrulanmamış" diye ayrılmalıdır.
+  - `danger`, kişinin kendi yardım isteği olan `needs_help`'ten ayrı sayılır ve enkaz altında olma iddiası taşımaz.
+  - Kişi, hanesi ya da ekip bildirim yapınca `danger` hemen kalkar. Komşu kişiyi gördüyse (`probably_safe`) otomatik `danger` gösterilmez.
+  - Kimse `danger` diye bildirim gönderemez (422).
+- **Olay** şimdilik elle başlar: yönetici başlatır, `trigger_source: "manual"` olur. Gerçek deprem kaynağı bağlı değildir. Olay açılınca yoklama bildirimi denenir; sonuç yanıtın `notification` alanındadır (bkz. "Yoklama bildirimi ve dış sağlayıcılar").
+- **Erişim:**
+  - Sakin görünümü yalnızca daire koduyla katılmış, hâlâ hanede olan kişilere açılır. Üyeliği yoksa 403 döner.
+  - Ekip yalnızca aktif olay varken girebilir ve her erişimi kayda geçer.
+
+| Uç | Kim | Ne yapar |
+|---|---|---|
+| `POST /v1/buildings/{id}/events` | Binanın yöneticisi | Olay başlatır: `{"kind": "earthquake"}` ya da `{"kind": "drill"}` (tatbikat). Aktif olay varsa 409. Yanıt olay + `notification` (bildirim denemesinin sonucu). |
+| `POST /v1/buildings/{id}/events/{event_id}/close` | Binanın yöneticisi | Olayı kapatır; ekip erişimi ve yeni bildirimler de kapanır. |
+| `GET /v1/buildings/{id}/events/active` | Sakin, yönetici; ekip yalnızca olayda | `{"event": {…}}` ya da `{"event": null}` döner. |
+| `POST /v1/buildings/{id}/check-ins` | Sakin (aktif olayda), ekip | Yoklama bildirimi: `safe` (güvende), `needs_help` (yardım lazım) ya da `not_in_building` (binada değil). |
+| `POST /v1/buildings/{id}/neighbor-statements` | Aynı binanın sakini (aktif olayda) | Gördüğü daire ya da kişi için "muhtemelen güvende" der. Kendi dairesi için kullanılamaz. |
+| `GET /v1/buildings/{id}/roll-call` | Sakin, yönetici; ekip yalnızca olayda | Bina yoklama görünümü; içeriği role göre süzülür (aşağıda). |
+| `GET /v1/households/{id}/check-ins?event_id=` | Yalnızca o hanenin üyeleri | Hanenin tüm bildirimleri, eskiden yeniye. |
+
+**Kim kimin adına bildirebilir** (`check-ins`):
+
+| Bildiren | Kimin adına | `source` |
+|---|---|---|
+| Kişinin kendisi | Kendisi | `self` |
+| Hane yöneticisi | Hanedeki herkes | `household` |
+| Hanenin diğer üyeleri | Yalnızca hesapsız üyeler (bebek, çocuk, telefonsuz) | `household` |
+| Ekip | Binadaki herkes | `rescue_team` |
+
+Komşu ve dışarıdan biri bu uçla bildirim yapamaz (403).
+
+**Yoklama bildirimi** — `POST /v1/buildings/{id}/check-ins`:
+```json
+{"id": "ea837883-10cd-4cdf-90ad-d0b586e50154",
+ "subject_member_id": "267d459f-…", "status": "needs_help",
+ "note": "Beşikte, kuzey oda", "reporter_self_status": "not_in_building",
+ "reported_at": "2026-12-20T01:18:00Z"}
+```
+
+Alanlar:
+- **`id`:** Telefonda üretilen UUID. İnternet gidip gelirse aynı bildirim yeniden gönderilir:
+  - Aynı içerikle gelirse `200` ve eski kayıt döner; bildirim iki kez sayılmaz.
+  - Farklı içerikle gelirse `409`.
+- **`note`:** En çok 280 karakter.
+- **`reporter_self_status`:** Başkası adına bildirirken bildirenin kendi durumu. İsteğe bağlı.
+- **`reported_at`:** Telefondaki an. Çevrimdışı gönderim için isteğe bağlıdır; gelecekte ya da olaydan önce olamaz.
+
+Yanıt `201`. Bildirenin kimliği yer almaz; yalnızca türü (`source`) ve `reported_by_me` döner:
+```json
+{"id": "ea837883-…", "event_id": "c3b1b2d4-…", "subject_member_id": "267d459f-…",
+ "apartment_id": "1631b001-…", "status": "needs_help", "source": "household", "verified": true,
+ "reported_by_me": true, "note": "Beşikte, kuzey oda", "reporter_self_status": "not_in_building",
+ "reported_at": "2026-12-20T01:18:00Z", "received_at": "2026-12-20T01:18:02Z"}
+```
+
+**Komşu beyanı** — `POST /v1/buildings/{id}/neighbor-statements`. `subject_member_id` verilmezse beyan yalnızca daire içindir:
+```json
+{"id": "8063a57d-…", "apartment_id": "1631b001-…", "subject_member_id": "2c256271-…",
+ "note": "Bahçede gördüm"}
+```
+
+Yanıt: `status: "probably_safe"`, `source: "neighbor"`, `verified: false`.
+
+Daire için verilen beyan kişilerin durumunu değiştirmez. Daire satırında ayrıca gösterilir: `neighbor_statement: {"count": 1, "last_at": "…"}`.
+
+**Bina yoklama görünümü** — `GET /v1/buildings/{id}/roll-call`. Hiçbir görünümde ekibe ve yöneticiye isim, not ya da kişi kimliği verilmez.
+
+| `view` | Kim | İçerik |
+|---|---|---|
+| `manager` | Yönetici | Daire başına en az bilgi: numara, kat, kayıtlı mı, kişi sayısı, durum sayıları, son güncelleme. |
+| `team` | Ekip, aktif olayda | Yöneticinin gördükleri + daire başına `team_people` satırları. Satırda yalnızca kat, daire, cephe, yaş grubu, durum, kaynak, doğrulanmış mı ve son güncelleme bulunur. |
+| `resident` | Sakin | Diğer daireler yalnızca sayı olarak görünür. `my_household`: kendi hanesi isimlerle ve notlarla. |
+
+Yönetici yanıtı (kısaltılmış):
+```json
+{
+  "event": {"id": "c3b1b2d4-…", "kind": "earthquake", "trigger_source": "manual",
+            "is_simulated": false, "status": "active", "started_at": "2026-12-20T01:17:00Z"},
+  "view": "manager", "danger_after_minutes": 15,
+  "summary": {"safe": 0, "probably_safe": 1, "needs_help": 1, "not_in_building": 0,
+              "no_response": 0, "danger": 2},
+  "apartments": [
+    {"apartment_id": "1631b001-…", "apartment_number": "1", "floor_number": 0,
+     "registered": true, "people": 3,
+     "counts": {"safe": 0, "probably_safe": 1, "needs_help": 1, "not_in_building": 0,
+                "no_response": 0, "danger": 1},
+     "last_update_at": "2026-12-20T01:18:02Z"}
+  ]
+}
+```
+
+Ekip görünümünde daire satırına ek olarak:
+```json
+"team_people": [
+  {"floor_number": 0, "floor_label": "Zemin", "apartment_number": "1", "facade": null,
+   "age_group": "baby", "status": "needs_help", "status_source": "household",
+   "last_update_at": "2026-12-20T01:18:00Z", "needs_assistance": false,
+   "verified": true},
+  {"floor_number": 0, "floor_label": "Zemin", "apartment_number": "1", "facade": null,
+   "age_group": "adult", "status": "danger", "status_source": "system",
+   "last_update_at": null, "needs_assistance": false, "verified": false}
+]
+```
+
+Sakin görünümünde ek olarak:
+```json
+"my_household": [
+  {"member_id": "2c256271-…", "display_name": "Anne", "age_group": "adult", "has_phone": true,
+   "status": "probably_safe", "source": "neighbor", "verified": false,
+   "last_update_at": "2026-12-20T01:18:05Z"},
+  {"member_id": "091d951f-…", "display_name": "Baba", "age_group": "adult", "has_phone": true,
+   "status": "danger", "source": "system", "verified": false}
+]
+```
+
+## Yakın bina, olay bildirimi ve ekip öncelik özeti (/v1)
+
+Uyulan ilkeler:
+- **Olay bildirimi kişi hakkında değildir**; bina, kat ya da daire hakkındadır. İsim, telefon,
+  sağlık bilgisi taşımaz. Yoklamadan (`check-ins`) ayrıdır.
+- **Her bildirimde** kaynak (`source`), telefondaki an (`reported_at`), sunucu anı
+  (`received_at`) ve doğrulama durumu (`verification`) ayrı alanlardadır.
+- **Resmî bilgi gibi sunulmaz:**
+  - Sakin, yönetici ya da yakındaki kullanıcının bildirimi `unverified` başlar.
+  - Yalnızca yetkili ekip `confirmed` / `rejected` yapabilir. Ekibin kendi bildirimi
+    `confirmed` başlar.
+  - Resmî kaynak bağlı değildir: her yanıtta `official: false`.
+- **Ekip özeti** isim, telefon, sağlık bilgisi, serbest not ve kişi kimliği içermez. Yanıt
+  vermeyen kişi "enkazda" ya da "mahsur" diye etiketlenmez; yalnızca `no_response` ve
+  otomatik, doğrulanmamış `danger` sayıları döner.
+- **Konum saklanmaz.** Konum adres satırında değil, istek gövdesinde gönderilir; sunucu
+  kayıtlarına düşmez.
+
+| Uç | Kim | Ne yapar |
+|---|---|---|
+| `POST /v1/buildings/nearby` | Giriş yapmış herkes | Konuma yakın kayıtlı binalar, yakından uzağa (en çok 50). |
+| `POST /v1/buildings/{id}/incidents` | Yönetici, sakin; ekip yalnızca olayda; binaya ≤150 m uzaktaki kullanıcı | Olay bildirimi. |
+| `GET /v1/buildings/{id}/incidents?event_id=` | Yönetici, sakin; ekip yalnızca olayda | Binanın bildirimleri, yeniden eskiye. Not yalnızca bildirene ve ekibe döner. |
+| `POST /v1/buildings/{id}/incidents/{incident_id}/verification` | Yalnızca ekip, olayda | `{"status": "confirmed"}` ya da `{"status": "rejected"}`. Kayıt silinmez. |
+| `GET /v1/buildings/{id}/team-summary` | Yalnızca ekip, olayda | Bina öncelik özeti. |
+
+Ekip erişimlerinin hepsi `access_logs`'a yazılır.
+
+**Yakın bina arama** — `POST /v1/buildings/nearby`:
+```json
+{"latitude": 40.9839, "longitude": 29.0260, "radius_m": 300}
+```
+`radius_m` 50–1000, varsayılan 300. Arşivlenmiş ve konumu girilmemiş binalar listelenmez.
+
+Yanıt:
+```json
+[{"id": "75ae20cb-…", "name": "Moda Apt.", "neighborhood": "Moda Mah.",
+  "street": "Ferit Tek Sk.", "door_no": "12", "status": "draft", "distance_m": 100,
+  "has_active_event": true, "can_report_nearby": true,
+  "incidents_unverified": 0, "incidents_confirmed": 0}]
+```
+- `distance_m` 10 m'ye yuvarlanır.
+- `status: "draft"`: binayı yönetici açtı, adres doğrulanmadı.
+- `can_report_nearby`: bina 150 m içinde, yakından bildirim yapılabilir.
+- `incidents_*` sayıları yalnızca ekibe döner. Kişi sayısı, kayıtlı daire sayısı gibi bilgiler
+  hiç kimseye dönmez.
+
+**Olay bildirimi** — `POST /v1/buildings/{id}/incidents`:
+```json
+{"id": "27c6ee24-0c4b-4d2f-a0b8-7506add7fde1", "kind": "sound_heard",
+ "apartment_id": "1631b001-…", "people_count": 1, "note": "Duvara vurma sesi",
+ "reported_at": "2026-12-20T13:10:40Z"}
+```
+
+| `kind` | Anlamı | `people_count` |
+|---|---|---|
+| `heavy_damage` | Ağır hasar | — |
+| `collapse` | Kısmi / tam çökme | — |
+| `sound_heard` | İçeriden ses duyuldu | İsteğe bağlı (kaç kişi) |
+| `person_extracted` | Kişi çıkarıldı | İsteğe bağlı (kaç kişi; kim olduğu yazılmaz) |
+| `team_on_site` | Ekip binada | — |
+
+Alanlar:
+- **`id`:** Telefonda üretilen UUID. Aynı içerikle tekrar gelirse `200` ve eski kayıt; farklı
+  içerikle gelirse `409`.
+- **Yer:** `floor_id`, `apartment_id` isteğe bağlı. İkisi de yoksa bina geneli. Daire verilince
+  kat ondan çıkar; başka katla çelişirse `422`.
+- **`note`:** En çok 280 karakter. Yalnızca bildirene ve ekibe döner; ekip özetine girmez.
+- **`reported_at`:** İsteğe bağlı; gelecekte ya da 24 saatten eski olamaz.
+- **`latitude` / `longitude`:** Yalnızca binayla ilişkisi olmayan kullanıcı için. Binaya
+  150 m'den uzaksa `403`. Saklanmaz.
+- `source` ve `verification` istemciden **alınmaz** (gönderilirse `422`); sunucu yazar:
+
+| Bildiren | `source` | Başlangıç `verification` |
+|---|---|---|
+| Binanın sakini | `resident` | `unverified` |
+| Binanın yöneticisi | `building_manager` | `unverified` |
+| Binaya yakın kullanıcı | `nearby_user` | `unverified` |
+| Ekip (aktif olayda) | `rescue_team` | `confirmed` |
+
+Sınırlar:
+- Ekip dışı kullanıcı aynı binaya saatte en çok 20 bildirim gönderebilir (`429`).
+- Olay yoksa da bildirilebilir (`event_id: null`); hasar çoğu zaman olaydan önce görülür.
+
+Yanıt `201`:
+```json
+{"id": "27c6ee24-…", "event_id": "f1c74c1d-…", "kind": "sound_heard",
+ "floor_number": 0, "floor_label": "Zemin", "apartment_number": "2", "people_count": 1,
+ "note": "Duvara vurma sesi", "source": "resident", "verification": "unverified",
+ "verified_at": null, "official": false, "reported_by_me": true,
+ "reported_at": "2026-12-20T13:10:40Z", "received_at": "2026-12-20T13:10:46Z"}
+```
+
+**Teyit** — `POST /v1/buildings/{id}/incidents/{incident_id}/verification`, gövde
+`{"status": "confirmed"}`. Yanıt aynı biçimde; `verification: "confirmed"`, `verified_at` dolu,
+`official` yine `false`. Ekibin kendi bildirimi değiştirilemez (`409`); düzeltme için yeni
+bildirim gönderilir.
+
+**Ekip öncelik özeti** — `GET /v1/buildings/{id}/team-summary`:
+
+Öncelik kuralı (her satırda `priority` ve nedenleri `reasons`):
+
+| `priority` | Ne zaman | `reasons` örnekleri |
+|---|---|---|
+| `high` | Dairede "yardım lazım" bildirimi var ya da ekibin teyit ettiği çökme / ağır hasar / ses | `needs_help`, `collapse_confirmed`, `sound_heard_confirmed` |
+| `medium` | Teyit bekleyen çökme / ağır hasar / ses, ya da otomatik "tehlikede" kişi | `sound_heard_unverified`, `auto_danger` |
+| `normal` | Teyit bekleyen komşu beyanı ya da yanıt yok | `pending_statements`, `no_response` |
+| `low` | Hiçbiri | — |
+
+Ek notlar:
+- Reddedilen bildirim önceliği etkilemez ama listede görünür.
+- `person_extracted` ve `team_on_site` önceliği değiştirmez; bilgi olarak listelenir.
+- `pending_statements` iki şeyin toplamıdır:
+  - Durumu yalnızca komşu beyanına dayanan kişiler.
+  - Kişi belirtmeden daire için verilmiş komşu beyanları.
+- Özete aktif olayın bildirimleri ve olaydan önceki 24 saatin olaysız bildirimleri girer.
+
+Yanıt (kısaltılmış):
+```json
+{
+  "event": {"id": "f1c74c1d-…", "kind": "earthquake", "trigger_source": "manual",
+            "is_simulated": false, "status": "active", "started_at": "2026-12-20T13:00:00Z",
+            "closed_at": null},
+  "generated_at": "2026-12-20T13:20:00Z",
+  "danger_after_minutes": 15,
+  "totals": {"people": 4, "needs_help": 1, "danger": 3, "no_response": 0,
+             "pending_statements": 1, "incidents_unverified": 1, "incidents_confirmed": 1,
+             "incidents_rejected": 0},
+  "building": {"priority": "low", "reasons": [], "incidents": []},
+  "floors": [
+    {"priority": "high", "reasons": ["collapse_confirmed"], "floor_number": 1,
+     "floor_label": null,
+     "incidents": [{"id": "b7e6991e-…", "kind": "collapse", "source": "resident",
+                    "verification": "confirmed", "people_count": null,
+                    "reported_at": "2026-12-20T13:10:46Z"}]}
+  ],
+  "apartments": [
+    {"priority": "high", "reasons": ["needs_help", "auto_danger"], "floor_number": 0,
+     "floor_label": "Zemin", "apartment_number": "1", "facade": null, "registered": true,
+     "people": 3, "needs_help": 1, "danger": 2, "no_response": 0, "safe": 0,
+     "probably_safe": 0, "not_in_building": 0, "pending_statements": 0, "incidents": []},
+    {"priority": "medium", "reasons": ["sound_heard_unverified", "pending_statements"],
+     "floor_number": 0, "floor_label": "Zemin", "apartment_number": "2", "facade": null,
+     "registered": false, "people": 0, "needs_help": 0, "danger": 0, "no_response": 0,
+     "safe": 0, "probably_safe": 0, "not_in_building": 0, "pending_statements": 1,
+     "incidents": [{"id": "27c6ee24-…", "kind": "sound_heard", "source": "resident",
+                    "verification": "unverified", "people_count": 1,
+                    "reported_at": "2026-12-20T13:10:40Z"}]}
+  ]
+}
+```
+
+Bölümler:
+- **`building`:** Kat ya da daire belirtilmemiş bildirimler.
+- **`floors`:** Yalnızca kat düzeyinde bildirimi olan katlar.
+- **`apartments`:** Tüm daireler, öncelik sırasıyla.
+
+## Yoklama bildirimi ve dış sağlayıcılar (/v1)
+
+**Gerçek durum:** Deprem verisi akışı ve push bildirimi **bağlı değildir**. Olay açılınca
+bildirim denenir ama varsayılan sağlayıcı (`none`) hiçbir şey göndermez; sonuç
+`not_configured` olarak kaydedilir. Tasarım ve gerçek entegrasyon gereksinimleri:
+`docs/architecture.md`.
+
+| Uç | Kim | Ne yapar |
+|---|---|---|
+| `GET /v1/system/integrations` | Giriş yapmış herkes | Deprem akışı ve push'un gerçek durumu. Arayüz "bağlı değil" bilgisini buradan almalı. |
+| `GET /v1/buildings/{id}/events/{event_id}/notifications` | Binanın yöneticisi | Olayın bildirim denemeleri ve sonuçları. |
+| `POST /v1/dev/buildings/{id}/simulated-trigger` | Binanın yöneticisi; **yalnızca** `BK_ENV=development` + `BK_DEV_AUTH=1` | Resmî tetiklemeyi simüle eder. Diğer ortamlarda uç hiç yoktur (404). |
+
+**Olay başlatma yanıtı** — `POST /v1/buildings/{id}/events`, `201`:
+```json
+{"id": "71ce1897-…", "kind": "earthquake", "trigger_source": "manual", "is_simulated": false,
+ "status": "active", "started_at": "2026-12-20T13:20:07Z", "closed_at": null,
+ "notification": {
+   "id": "6e2a8b35-…", "channel": "push", "template": "rollcall_started_v1",
+   "provider": "none", "status": "not_configured", "recipient_count": 3,
+   "delivered_count": 0, "failed_count": 0,
+   "error": "Push sağlayıcısı yapılandırılmamış; bildirim gönderilmedi.",
+   "attempted_at": "2026-12-20T13:20:07Z"}}
+```
+- `recipient_count`: binada hesabı olan, hanesinden ayrılmamış sakin sayısı. Hesapsız bebek /
+  çocuk sayılmaz; onlar için hane yöneticisi bildirir.
+- `status` değerleri:
+  - `not_configured`: sağlayıcı yok, hiçbir şey gönderilmedi. Şu anki durum budur.
+  - `no_recipients`: binada hesabı olan sakin yok.
+  - `dev_logged`: geliştirmede konsola yazıldı, telefona gitmedi.
+  - `sent` / `partial`: gerçek sağlayıcı sonucu. Şu an üretilmez.
+  - `failed`: sağlayıcı hata verdi. `error` yalnızca hata türünü içerir.
+- **Bildirim gönderilemese de olay açılır ve açık kalır.** Otomatik yeniden deneme yoktur.
+
+**Bildirim metni** (telefona gidecek içerik; kişisel veri yok):
+```json
+{"title": "Yoklama başladı",
+ "body": "Binanızda yoklama açıldı. Güvende misiniz? Durumunuzu uygulamadan bildirin.",
+ "data": {"type": "rollcall_started", "template": "rollcall_started_v1",
+          "event_id": "71ce1897-…", "building_id": "…", "kind": "earthquake"}}
+```
+- Tatbikatta başlık "Tatbikat: yoklama başladı" olur.
+- İsim, adres, bina adı, daire numarası, sağlık bilgisi yazılmaz.
+- Telefon `event_id` ile yoklama ekranını açar; ayrıntıyı giriş yapmış kullanıcı olarak çeker.
+
+**Yinelenen tetikleme:**
+- Binada aktif olay varken elle başlatma `409` döner ve bildirim tekrar gitmez.
+- Dış kimlikli tetiklemede (`external_ref`, ör. deprem kimliği) aynı kimlik aynı binada ikinci
+  olay açmaz; olay kapatılmış olsa bile. Var olan olay döner, `notification: null`.
+- Aynı anda gelen iki istek veritabanı indeksleriyle engellenir.
+
+**Entegrasyon durumu** — `GET /v1/system/integrations`:
+```json
+{"quake_feed": {"provider": "none", "status": "not_connected",
+                "note": "Gerçek deprem verisi akışı bağlı değil; olay yalnızca elle başlatılır."},
+ "push": {"provider": "none", "status": "not_configured",
+          "note": "Push sağlayıcısı yapılandırılmamış; telefonlara bildirim gitmez."}}
+```
+`BK_PUSH_PROVIDER=log` iken push durumu `dev_log_only` olur.
+
+**Simüle tetikleme** (yalnızca geliştirme) — `POST /v1/dev/buildings/{id}/simulated-trigger`:
+```json
+{"kind": "earthquake", "external_ref": "sim-2026-001"}
+```
+- İlk çağrı `201`: `trigger_source: "simulated_official"`, `is_simulated: true` ve `notification`
+  döner.
+- Aynı `external_ref` ile tekrar çağrı `200`: aynı olay döner, `notification: null`.
+
 ## Eski prototip uç noktaları (yeni modele taşınınca kalkacak)
 
 | Grup | Uçlar |
@@ -262,11 +623,14 @@ Yanıt `200`:
 | Yönetici | Yalnızca kayıt durumu; oda ve kişi yok |
 | Ekip | Yalnızca aktif olay varken; her erişim `access_log`'a yazılır; iletişim bilgisi yok |
 
-## Planlanan
+## Planlanan (uygulanmadı)
 
-- `/v1` yoklama: olay başlatma/kapatma, yoklama bildirimi, bina durum ekranı, ekip özeti
-  (`TeamPersonView` süzgeciyle).
-- Hane üyesi sağlık bilgisi ve onayı (`consents`).
-- `POST /buildings/{id}/neighbor-statements`: komşu beyanı, en fazla "muhtemelen güvende".
-- `GET /system/detection-status`: gerçek deprem kaynağı bağlı değil (`official_feed: not_connected`).
-- `POST /devices/{id}/push-token`: FCM ile "yoklama başladı" bildirimi (kişisel veri içermez).
+- **Resmî deprem akışı** (AFAD / Kandilli): `QuakeFeed` istemcisi, arka plan okuma, etkilenen
+  bina seçimi, `trigger_source: "official_feed"` + `external_ref`. Gereksinimler:
+  `docs/architecture.md`.
+- **Push:** FCM `PushProvider`, `POST /v1/me/push-token` ile cihaz belirteci kaydı, arka planda
+  gönderim ve sınırlı yeniden deneme.
+- **Hane üyesi sağlık bilgisi ve onayı:** tablo var (`consents`), uç nokta yok.
+- **Olay bildirimi teyit geçmişi** (`incident_verifications`): şu an yalnızca son karar satırda,
+  önceki kararlar `access_logs`'ta.
+- **Canlı yayın:** WebSocket yalnızca eski prototip uçlarında; `/v1` için yok.

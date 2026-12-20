@@ -73,10 +73,15 @@ class TeamPersonView(BaseModel):
     apartment_number: str
     facade: Facade | None = None
     age_group: AgeGroup
-    status: Literal["safe", "probably_safe", "needs_help", "not_in_building", "no_response"]
-    status_source: Literal["self", "household", "neighbor", "rescue_team", "outside"] | None = None
+    # danger: süre doldu ve hiçbir bilgi yok (otomatik, status_source="system", doğrulanmamış)
+    status: Literal["safe", "probably_safe", "needs_help", "not_in_building", "no_response",
+                    "danger"]
+    status_source: Literal["self", "household", "neighbor", "rescue_team", "outside",
+                           "system"] | None = None
     last_update_at: datetime | None = None
     needs_assistance: bool = False
+    # Durum komşu beyanına dayanıyorsa false (doğrulanmamış)
+    verified: bool = False
 
 
 TEAM_FIELDS = frozenset(TeamPersonView.model_fields)

@@ -20,10 +20,15 @@ from app.core.notify import Hub
 from app.core.seed import load_seed
 from app.core.settings import Settings
 from app.api import DEMO_ROUTERS, ROUTERS
+from app.alerts.providers import build_push, build_quake_feed
+from app.api.alerts_v1 import dev_router as alerts_dev_router
+from app.api.alerts_v1 import router as alerts_v1_router
 from app.api.auth_v1 import dev_router as auth_dev_router
 from app.api.auth_v1 import router as auth_router
 from app.api.buildings_v1 import router as buildings_v1_router
 from app.api.residents_v1 import router as residents_v1_router
+from app.api.incidents_v1 import router as incidents_v1_router
+from app.api.rollcall_v1 import router as rollcall_v1_router
 from app.auth.ratelimit import JoinLimiter
 from app.api.state_builder import make_builder
 
@@ -88,13 +93,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                        allow_methods=["*"], allow_headers=["*"])
 
+    # Dış sağlayıcılar: varsayılan "none" = bağlı değil (app/alerts/providers.py)
+    app.state.push = build_push(settings)
+    app.state.quake_feed = build_quake_feed(settings)
     app.state.join_limiter = JoinLimiter(settings.join_attempts_per_user,
                                          settings.join_attempts_per_ip)
     app.include_router(auth_router)
+    app.include_router(incidents_v1_router)   # /buildings/nearby, /buildings/{id} öncesinde
     app.include_router(buildings_v1_router)
     app.include_router(residents_v1_router)
+    app.include_router(rollcall_v1_router)
+    app.include_router(alerts_v1_router)
     if settings.dev_auth_enabled:   # yalnızca BK_ENV=development ve BK_DEV_AUTH=1
         app.include_router(auth_dev_router)
+        app.include_router(alerts_dev_router)
         log.warning("GELİŞTİRİCİ GİRİŞİ AÇIK (/v1/auth/dev/login) — üretimde kullanmayın.")
     for r in ROUTERS:
         app.include_router(r)

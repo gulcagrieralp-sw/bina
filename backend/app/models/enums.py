@@ -109,10 +109,46 @@ class ReporterRole(StrEnum):
 
 
 class ReportedStatus(StrEnum):
-    """Bildirimde söylenen durum. "Yanıt yok" burada yoktur: kayıt gelmemesi demektir ve
-    tehlike ya da enkaz altında olma anlamına gelmez."""
+    """Bildirimde söylenen durum. "Yanıt yok" ve otomatik "tehlikede" burada YOKTUR: ikisi de
+    yoklama ekranında hesaplanır, kişinin cevabı gibi kaydedilemez."""
 
     SAFE = "safe"                    # yalnızca kendisi, hane ya da ekip söyleyebilir
     PROBABLY_SAFE = "probably_safe"  # komşu / dışarıdan görüldü (komşu beyanı)
     NEEDS_HELP = "needs_help"
     NOT_IN_BUILDING = "not_in_building"
+
+
+class IncidentKind(StrEnum):
+    """Binada gözlenen olay (yoklamadan ayrı: kişi hakkında değil, bina / kat / daire hakkında)."""
+
+    HEAVY_DAMAGE = "heavy_damage"          # ağır hasar
+    COLLAPSE = "collapse"                  # kısmi / tam çökme
+    SOUND_HEARD = "sound_heard"            # içeriden ses duyuldu
+    PERSON_EXTRACTED = "person_extracted"  # kişi çıkarıldı
+    TEAM_ON_SITE = "team_on_site"          # ekip binada
+
+
+class IncidentSource(StrEnum):
+    """Bildirimi kim yaptı. Resmî kaynak (AFAD vb.) bağlı değildir; bu yüzden burada yoktur."""
+
+    RESIDENT = "resident"                  # binanın sakini
+    BUILDING_MANAGER = "building_manager"  # binanın yöneticisi
+    NEARBY_USER = "nearby_user"            # binanın yakınındaki kullanıcı (konumu beyana dayanır)
+    RESCUE_TEAM = "rescue_team"            # yetkili ekip
+
+
+class Verification(StrEnum):
+    UNVERIFIED = "unverified"  # teyit bekliyor (sakin, yönetici, yakındaki kullanıcı)
+    CONFIRMED = "confirmed"    # ekip yerinde teyit etti ya da bildirimi ekip yaptı
+    REJECTED = "rejected"      # ekip yerinde doğrulamadı (kayıt silinmez)
+
+
+class DispatchStatus(StrEnum):
+    """Yoklama bildirimi gönderim denemesinin sonucu (notification_dispatches.status)."""
+
+    NOT_CONFIGURED = "not_configured"  # push sağlayıcısı yapılandırılmamış: hiçbir şey gitmedi
+    NO_RECIPIENTS = "no_recipients"    # binada hesabı olan sakin yok
+    DEV_LOGGED = "dev_logged"          # yalnızca geliştirme: konsola yazıldı, telefona gitmedi
+    SENT = "sent"                      # gerçek sağlayıcı herkese iletti (henüz sağlayıcı yok)
+    PARTIAL = "partial"                # gerçek sağlayıcı bir kısmına iletemedi
+    FAILED = "failed"                  # sağlayıcı hata verdi; olay yine de açık kalır

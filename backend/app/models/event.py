@@ -5,7 +5,8 @@
 - CheckIn yalnızca eklenir (değiştirilmez). "Kim hakkında" (subject_member_id) ve "kim bildirdi"
   (reporter_user_id + reporter_role) ayrıdır. Kişinin durumu bu kayıtların birleştirilmesiyle
   hesaplanır (algorithm/engine/merge.py) ve burada saklanmaz.
-- Kayıt gelmemesi "yanıt yok" demektir; tehlike ya da enkaz altında olma anlamına gelmez.
+- Kayıt gelmemesi "yanıt yok" demektir ve bu tabloya yazılmaz. Süre dolunca yoklama ekranı
+  kişiyi otomatik "tehlikede" gösterir (app/api/rollcall_v1.py); bu da hesaplanır, saklanmaz.
 - Komşu ya da dışarıdan gelen bildirim "safe" olamaz; en fazla "probably_safe" (komşu beyanı).
 """
 
@@ -37,6 +38,9 @@ class Event(UUIDPk, Timestamps, Base):
         ForeignKey("users.id", ondelete="SET NULL"))
     started_at: Mapped[datetime] = mapped_column(UTCDateTime)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Dış tetikleyicinin kimliği (örn. resmî akıştaki deprem kimliği). Aynı tetikleme aynı
+    # binada ikinci bir olay açamaz (0005). Elle başlatmada boş.
+    external_ref: Mapped[str | None] = mapped_column(String(100))
 
     __table_args__ = (
         CheckConstraint(
@@ -48,6 +52,8 @@ class Event(UUIDPk, Timestamps, Base):
         Index("uq_events_one_active_per_building", "building_id", unique=True,
               sqlite_where=text("status = 'active'"),
               postgresql_where=text("status = 'active'")),
+        Index("uq_events_building_trigger_ref", "building_id", "trigger_source", "external_ref",
+              unique=True),
     )
 
 
@@ -60,6 +66,10 @@ class CheckIn(Timestamps, Base):
     # Anonimleştirilince (ya da üye silinince) boşalır; durum ve zaman kalır
     subject_member_id: Mapped[str | None] = mapped_column(
         ForeignKey("household_members.id", ondelete="SET NULL"))
+    # Bildirimin ait olduğu daire. Komşu beyanı kişi belirtmeden yalnızca daire için olabilir;
+    # kişi bildirimlerinde de doldurulur (kişi kaydı silinse de daire geçmişi kalsın).
+    apartment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("apartments.id", ondelete="SET NULL"))
     reporter_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     reporter_role: Mapped[ReporterRole] = mapped_column(str_enum(ReporterRole, "reporter_role"))
@@ -83,4 +93,5 @@ class CheckIn(Timestamps, Base):
             name="outsider_cannot_place"),
         Index("ix_check_ins_event_id_subject_member_id", "event_id", "subject_member_id"),
         Index("ix_check_ins_received_at", "received_at"),
+        Index("ix_check_ins_event_id_apartment_id", "event_id", "apartment_id"),
     )
