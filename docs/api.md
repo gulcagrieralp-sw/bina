@@ -278,6 +278,7 @@ Uyulan ilkeler:
 | `POST /v1/buildings/{id}/neighbor-statements` | Aynı binanın sakini (aktif olayda) | Gördüğü daire ya da kişi için "muhtemelen güvende" der. Kendi dairesi için kullanılamaz. |
 | `GET /v1/buildings/{id}/roll-call` | Sakin, yönetici; ekip yalnızca olayda | Bina yoklama görünümü; içeriği role göre süzülür (aşağıda). |
 | `GET /v1/buildings/{id}/roll-call/map` | Yönetici; ekip yalnızca olayda. Sakin `403` | Yoklama haritası: kişi başına isimsiz nokta (aşağıda). |
+| `POST /v1/help-map/nearby` | Giriş yapmış herkes (kayıtsız cihaz dahil) | Yakındaki binalarda yardım isteyenler: yalnızca "yardım lazım" noktaları + sayılar (aşağıda). |
 | `GET /v1/households/{id}/check-ins?event_id=` | Yalnızca o hanenin üyeleri | Hanenin tüm bildirimleri, eskiden yeniye. |
 
 **Kim kimin adına bildirebilir** (`check-ins`):
@@ -348,6 +349,31 @@ Daire için verilen beyan kişilerin durumunu değiştirmez. Daire satırında a
 - Bina konumu kayıtlı değilse ve kişi konum paylaşmadıysa nokta yoktur, `unplaced` sayılır.
 - İsim, not, telefon, sağlık bilgisi dönmez. Sakinler başkalarının konumunu göremez (`403`).
 - Mobil uygulama bunu gerçek harita (OpenStreetMap) üzerinde ısı haritası olarak gösterir.
+
+**Yakındaki yardım haritası** — `POST /v1/help-map/nearby` (komşunun yardıma koşabilmesi için):
+```json
+{"latitude": 40.7576, "longitude": 30.3794, "radius_m": 1000}
+```
+Konum gövdede gelir, saklanmaz; `radius_m` 50–1000. Yanıt:
+```json
+{"radius_m": 1000,
+ "buildings": [
+   {"id": "…", "name": "Esentepe Apartmanı", "neighborhood": "Esentepe Mh.",
+    "street": "Gül Sk.", "door_no": "12", "latitude": 40.7569, "longitude": 30.3781,
+    "distance_m": 130, "event": {"kind": "earthquake", "is_simulated": true, …},
+    "summary": {"safe": 1, "needs_help": 1, "no_response": 0, "danger": 0, …},
+    "help_points": [
+      {"latitude": 40.75685, "longitude": 30.37825, "accuracy_m": 9,
+       "location_source": "shared", "floor_number": 2, "source": "self",
+       "verified": true, "since": "2026-12-20T14:10:31Z"}]}]}
+```
+- Yalnızca **aktif olayı olan** binalar döner; olay yoksa liste boştur.
+- Nokta yalnızca `needs_help` kişiler içindir. Güvende, yanıtsız ve "tehlikede (sistem)" kişiler
+  yalnızca sayıdır; yerleri gösterilmez.
+- İsim, not, daire numarası, telefon ve sağlık bilgisi dönmez. Kurtarana yol göstersin diye
+  kat numarası döner.
+- Kişi konum paylaşmadıysa nokta binanın kayıtlı konumudur (`location_source: "building"`).
+- "Yardım lazım" kişinin ya da hanesinin beyanıdır; resmî doğrulama değildir.
 
 **Bina yoklama görünümü** — `GET /v1/buildings/{id}/roll-call`. Hiçbir görünümde ekibe ve yöneticiye isim, not ya da kişi kimliği verilmez.
 

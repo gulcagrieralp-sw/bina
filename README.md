@@ -100,6 +100,9 @@ Uygulanmış ve testli (`/v1`; ayrıntı `docs/api.md`):
   alarm çalar ve afet moduna geçer; "Güvendeyim" / "Tehlikedeyim · yardım lazım" isteğe bağlı
   konumla sunucuya gider; yönetici gerçek harita (OpenStreetMap) üzerinde isimsiz ısı haritası
   görür (`GET /v1/buildings/{id}/roll-call/map`).
+- **Komşu yardım haritası:** yakındaki herkes (binaya kayıtlı olmasa da) olay sırasında 1 km
+  içinde "yardım lazım" diyenlerin yerini ve katını görür; isim, not, daire numarası yok
+  (`POST /v1/help-map/nearby`).
 - **Telefona sesli yoklama bildirimi (FCM):** cihaz belirteci kaydı (`PUT /v1/me/push-token`),
   FCM HTTP v1 gönderici (`BK_PUSH_PROVIDER=fcm`), Android'de alarm sesli bildirim kanalı ve
   bildirime dokununca deprem modu ekranı. **Firebase projesi ve anahtarı henüz yok**; kurulana

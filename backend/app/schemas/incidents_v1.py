@@ -13,7 +13,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models import BuildingStatus, Facade, IncidentKind, IncidentSource, Verification
-from app.schemas.rollcall_v1 import EventOut
+from app.schemas.rollcall_v1 import Counts, EventOut, ShownSource
 
 NEARBY_DEFAULT_M = 300
 NEARBY_MAX_M = 1000
@@ -46,6 +46,44 @@ class NearbyBuilding(BaseModel):
     # Yalnızca ekip için: binadaki olay bildirimi sayıları (kişi bilgisi yok)
     incidents_unverified: int | None = None
     incidents_confirmed: int | None = None
+
+
+# --- yakındaki yardım haritası --------------------------------------------------------
+
+class HelpPoint(BaseModel):
+    """Yardım isteyen bir kişinin yeri. İsim, not, daire numarası, telefon yok.
+
+    - location_source "shared": kişi "konumumla gönder" dedi; nokta o an telefonun yeri.
+    - location_source "building": konum paylaşılmadı; nokta binanın kayıtlı konumu.
+    """
+
+    latitude: float
+    longitude: float
+    accuracy_m: float | None = None
+    location_source: Literal["shared", "building"]
+    floor_number: int               # kurtarana yol gösterir; daireyi tek başına belli etmez
+    source: ShownSource | None = None
+    verified: bool
+    since: datetime | None = None
+
+
+class HelpBuilding(BaseModel):
+    id: str
+    name: str
+    neighborhood: str
+    street: str
+    door_no: str
+    latitude: float
+    longitude: float
+    distance_m: int                 # 10 m'ye yuvarlanmış
+    event: EventOut
+    summary: Counts                 # yalnızca sayılar
+    help_points: list[HelpPoint]
+
+
+class HelpMapOut(BaseModel):
+    radius_m: int
+    buildings: list[HelpBuilding]   # yalnızca aktif olayı olan binalar, yakından uzağa
 
 
 # --- olay bildirimi ------------------------------------------------------------------

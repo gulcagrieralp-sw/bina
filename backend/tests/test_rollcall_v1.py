@@ -340,3 +340,42 @@ def test_location_is_optional_and_map_shows_points_without_names(client):
     # Sakin başkalarının konumunu göremez; ekip aktif olayda görür
     assert client.get(url, headers=sc_["anne"]).status_code == 403
     assert client.get(url, headers=team(client)).status_code == 200
+
+
+# --- yakındaki yardım haritası -------------------------------------------------------
+
+def test_nearby_help_map_shows_only_help_requests_without_identity(client):
+    sc_ = build_scene(client)
+    ids = sc_["ids"]
+    client.patch(sc_["base"], json={"latitude": 40.7569, "longitude": 30.3781},
+                 headers=sc_["mh"])
+    stranger = resident(client)       # hiçbir binaya bağlı olmayan, yakındaki bir telefon
+    url = "/v1/help-map/nearby"
+    near = {"latitude": 40.7575, "longitude": 30.3790}
+    # Giriş yapmadan görülemez
+    assert client.post(url, json=near).status_code == 401
+    # Olay yokken harita boş
+    assert client.post(url, json=near, headers=stranger).json()["buildings"] == []
+
+    start(client, sc_)
+    checkin(client, sc_, "anne", ids["Anne"], "safe",
+            location={"latitude": 40.7581, "longitude": 30.3792})
+    checkin(client, sc_, "baba", ids["Baba"], "needs_help", note="Merdiven çöktü",
+            location={"latitude": 40.75685, "longitude": 30.37825, "accuracy_m": 9})
+    r = client.post(url, json=near, headers=stranger)
+    assert r.status_code == 200
+    (b,) = r.json()["buildings"]
+    assert b["id"] == sc_["b"]["id"] and b["distance_m"] > 0
+    assert b["summary"]["safe"] == 1 and b["summary"]["needs_help"] == 1
+    (p,) = b["help_points"]           # güvende olanın yeri gösterilmez
+    assert (p["latitude"], p["location_source"], p["accuracy_m"]) == (40.75685, "shared", 9)
+    assert "floor_number" in p and "apartment_number" not in p
+    text = json.dumps(r.json(), ensure_ascii=False)
+    for w in NAMES + ("Merdiven", "40.7581"):
+        assert w not in text
+    # Uzaktaki kullanıcı bu binayı görmez
+    far = {"latitude": 41.0082, "longitude": 28.9784}
+    assert client.post(url, json=far, headers=stranger).json()["buildings"] == []
+    # Yarıçap sınırı
+    assert client.post(url, json={**near, "radius_m": 5000},
+                       headers=stranger).status_code == 422

@@ -9,6 +9,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'api/api_client.dart';
 import 'demo/geo.dart';
 import 'demo/live_map_screen.dart';
+import 'demo/nearby_help_screen.dart';
 import 'demo/rollcall_watcher.dart';
 import 'push/push_service.dart';
 
@@ -39,9 +40,18 @@ void _openRollcallFromNotification(Map<String, String> data) {
 }
 
 /// Afet moduna geç: deprem modu ekranı zaten açıksa ikincisini açma.
-void _openDisasterMode() {
+/// Uygulama yeni açılırken olay görülürse ekranlar henüz hazır olmayabilir: kısa aralıklarla
+/// birkaç kez daha dener.
+void _openDisasterMode([int attempt = 0]) {
+  if (EarthquakeModeScreen.isOpen) return;
   final nav = appNavigatorKey.currentState;
-  if (nav == null || EarthquakeModeScreen.isOpen) return;
+  if (nav == null) {
+    if (attempt < 20) {
+      Future<void>.delayed(const Duration(milliseconds: 500),
+          () => _openDisasterMode(attempt + 1));
+    }
+    return;
+  }
   nav.push(MaterialPageRoute(builder: (_) => const EarthquakeModeScreen()));
 }
 
@@ -417,7 +427,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                     onTap: () => Navigator.push<void>(
                       context,
                       MaterialPageRoute(
-                          builder: (_) => const MyBuildingsScreen()),
+                          builder: (_) => const NearbyHelpMapScreen()),
                     ),
                     child: Container(
                       padding: const EdgeInsets.all(15),
@@ -439,7 +449,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                                       fontWeight: FontWeight.bold,
                                       fontSize: 14)),
                               SizedBox(height: 3),
-                              Text('Afette kayıtsız da yardım et',
+                              Text('Afette yakında yardım isteyenleri gör',
                                   style: TextStyle(
                                       color: AppColors.muted, fontSize: 11)),
                             ])),
@@ -7357,6 +7367,7 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold, color: ink)),
                 subtitle: const Text(
                     'Bildirim anındaki konumun yöneticinin / ekibin haritasında görünür. '
+                    'Yardım istersen yakındaki komşular da yerini isimsiz görür. '
                     'Kapalıysa binanın konumu kullanılır.',
                     style: TextStyle(fontSize: 12)),
                 secondary: const Icon(Icons.my_location_rounded, color: orange),
@@ -7401,6 +7412,17 @@ class _EarthquakeModeScreenState extends State<EarthquakeModeScreen> {
               const SizedBox(height: 18),
               _deliveryState(ink),
             ],
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push<void>(context,
+                  MaterialPageRoute(builder: (_) => const NearbyHelpMapScreen())),
+              icon: const Icon(Icons.volunteer_activism_rounded),
+              label: const Text('Yakında yardım isteyenler'),
+              style: OutlinedButton.styleFrom(
+                  foregroundColor: ink,
+                  minimumSize: const Size.fromHeight(52),
+                  side: BorderSide(color: ink.withValues(alpha: .4))),
+            ),
             const SizedBox(height: 18),
             const Text(
                 'Bu ekran gerçek deprem algılamasıyla açılmaz: binada yoklama başlatılınca açılır.',

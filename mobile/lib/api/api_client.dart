@@ -166,9 +166,18 @@ class ApiClient {
 
   // --- Sakin: şifresiz cihaz kaydı ---------------------------------------------
 
+  Future<ApiUser>? _deviceInFlight;
+
   /// Uygulama açılışında çağrılır. Daha önce kayıt olunduysa oturumu yeniler,
   /// yoksa yeni cihaz hesabı açar. Kişisel veri gönderilmez.
-  Future<ApiUser> ensureDevice() async {
+  ///
+  /// Aynı anda birden çok istek oturum yenilemek isterse tek yenileme yapılır: yenileme
+  /// belirteci her kullanımda değişir; ikinci yenileme reddedilir ve telefon yanlışlıkla
+  /// yeni (hanesiz) bir cihaz hesabı açardı.
+  Future<ApiUser> ensureDevice() =>
+      _deviceInFlight ??= _ensureDevice().whenComplete(() => _deviceInFlight = null);
+
+  Future<ApiUser> _ensureDevice() async {
     final saved = await _storage.read(_deviceKey);
     if (saved != null) {
       try {
@@ -222,11 +231,13 @@ class ApiClient {
   Future<Object?> _asResident(String method, String path,
       [Map<String, dynamic>? body]) async {
     if (_deviceAccess == null) await ensureDevice();
+    final used = _deviceAccess;
     try {
-      return await _request(method, path, body, _deviceAccess);
+      return await _request(method, path, body, used);
     } on ApiException catch (e) {
       if (e.statusCode != 401) rethrow;
-      await ensureDevice();
+      // Başka bir istek oturumu bu arada yenilediyse yeniden yenileme.
+      if (_deviceAccess == used) await ensureDevice();
       return _request(method, path, body, _deviceAccess);
     }
   }
@@ -281,11 +292,12 @@ class ApiClient {
   Future<Object?> _asStaff(String method, String path,
       [Map<String, dynamic>? body]) async {
     _staffAccess ??= await _refreshStaff();
+    final used = _staffAccess;
     try {
-      return await _request(method, path, body, _staffAccess);
+      return await _request(method, path, body, used);
     } on ApiException catch (e) {
       if (e.statusCode != 401) rethrow;
-      _staffAccess = await _refreshStaff();
+      if (_staffAccess == used) _staffAccess = await _refreshStaff();
       return _request(method, path, body, _staffAccess);
     }
   }
@@ -348,6 +360,14 @@ class ApiClient {
 
   // --- Demo akışı: sakin ---------------------------------------------------------
 
+  /// Yakındaki binalarda (aktif olay) yardım isteyenler. İsimsiz; konum saklanmaz.
+  Future<Map<String, dynamic>> nearbyHelp(double latitude, double longitude,
+      {int radiusM = 1000}) async {
+    final j = await _asResident('POST', '/v1/help-map/nearby',
+        {'latitude': latitude, 'longitude': longitude, 'radius_m': radiusM});
+    return j as Map<String, dynamic>;
+  }
+
   /// Binadaki aktif olay (yoksa null). Sakin cihazı oturumuyla.
   Future<Map<String, dynamic>?> activeEvent(String buildingId) async {
     final j = await _asResident('GET', '/v1/buildings/$buildingId/events/active')
@@ -383,7 +403,13 @@ class ApiClient {
     return j as Map<String, dynamic>;
   }
 
-  Future<String> _refreshStaff() async {
+  Future<String>? _staffInFlight;
+
+  /// Yönetici oturumu yenileme; aynı anda gelen istekler tek yenilemeyi bekler.
+  Future<String> _refreshStaff() =>
+      _staffInFlight ??= _doRefreshStaff().whenComplete(() => _staffInFlight = null);
+
+  Future<String> _doRefreshStaff() async {
     final saved = await _storage.read(_staffKey);
     if (saved == null) throw ApiException(401, 'Giriş yapmanız gerekiyor.');
     try {

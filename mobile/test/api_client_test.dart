@@ -117,6 +117,21 @@ void main() {
         throwsA(isA<ApiException>().having((x) => x.statusCode, 'status', 409)));
   });
 
+  test('açılışta aynı anda gelen istekler cihaz oturumunu kaybetmez', () async {
+    if (!up) return markTestSkipped('sunucu kapalı');
+    final store = MemoryTokenStore();
+    final first = await client(store).ensureDevice();
+    // Uygulama yeniden açıldı: yoklama izleyicisi, bildirim kaydı, ekran aynı anda istek atar
+    final reopened = client(store);
+    await Future.wait([
+      reopened.myHouseholds(),
+      reopened.myHouseholds(),
+      reopened.myHouseholds(),
+    ]);
+    expect(reopened.deviceUser?.id, first.id);
+    expect((await client(store).ensureDevice()).id, first.id);
+  });
+
   test('bildirim belirteci cihaz oturumuyla sunucuya kaydedilir', () async {
     final api = client();
     // Sunucuda gerçek push sağlayıcısı yok (BK_PUSH_PROVIDER=none): kayıt olur, sunucu

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from algorithm.engine.config import EXTERNAL_MAX_DISTANCE_M
 from algorithm.engine.geo import haversine_m
-from app.api.rollcall_v1 import AptState, compute
+from app.api.rollcall_v1 import AptState, _counts, compute
 from app.auth.deps import AuthContext, auth_now, current_auth
 from app.auth.policy import (
     Action,
@@ -40,6 +40,7 @@ from app.models import (
     Building,
     BuildingStatus,
     Event,
+    EventStatus,
     Floor,
     IncidentKind,
     IncidentReport,
@@ -112,6 +113,65 @@ def nearby_buildings(data: sc.NearbyIn, ctx: AuthContext = Depends(current_auth)
             item.incidents_confirmed = c.get(Verification.CONFIRMED, 0)
         out.append(item)
     return out
+
+
+# --- yakındaki yardım haritası --------------------------------------------------------
+
+HELP_MAP_BUILDINGS = 20
+
+
+@router.post("/help-map/nearby", response_model=sc.HelpMapOut,
+             summary="Yakındaki binalarda yardım isteyenler (olay sırasında, isimsiz)")
+def help_map_nearby(data: sc.NearbyIn, ctx: AuthContext = Depends(current_auth),
+                    s: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    """Yakındaki komşunun yardıma koşabilmesi için. Giriş yapmış her kullanıcı görür.
+
+    - Yalnızca aktif olayı olan binalar döner; olay yoksa harita boştur.
+    - Nokta yalnızca "yardım lazım" diyen kişiler içindir. Güvende, yanıtsız ve "tehlikede
+      (sistem)" kişiler yalnızca sayı olarak görünür; yerleri gösterilmez.
+    - İsim, not, daire numarası, telefon ve sağlık bilgisi dönmez. Kat numarası döner.
+    - Kullanıcının gönderdiği konum yalnızca mesafe hesabında kullanılır, saklanmaz.
+    """
+    lat, lng = data.latitude, data.longitude
+    dlat = data.radius_m / 111_000
+    dlng = data.radius_m / (111_000 * max(cos(radians(lat)), 0.01))
+    rows = s.execute(
+        select(Building, Event).join(Event, Event.building_id == Building.id)
+        .where(Event.status == EventStatus.ACTIVE,
+               Building.status != BuildingStatus.ARCHIVED,
+               Building.latitude.is_not(None), Building.longitude.is_not(None),
+               Building.latitude.between(lat - dlat, lat + dlat),
+               Building.longitude.between(lng - dlng, lng + dlng)))
+    found = []
+    for b, ev in rows:
+        d = haversine_m(lat, lng, b.latitude, b.longitude)
+        if d <= data.radius_m:
+            found.append((d, b, ev))
+    found.sort(key=lambda x: x[0])
+    now = auth_now()
+    out = []
+    for d, b, ev in found[:HELP_MAP_BUILDINGS]:
+        apts = compute(s, b.id, ev, now, settings.rollcall_danger_minutes)
+        everyone, points = [], []
+        for a in apts.values():
+            for p in a.people:
+                everyone.append(p)
+                if p.status != "needs_help":
+                    continue
+                if p.location is not None:
+                    plat, plng, acc, src = *p.location, "shared"
+                else:
+                    plat, plng, acc, src = b.latitude, b.longitude, None, "building"
+                points.append(sc.HelpPoint(
+                    latitude=plat, longitude=plng, accuracy_m=acc, location_source=src,
+                    floor_number=a.floor.floor_number, source=p.source, verified=p.verified,
+                    since=p.last_update_at))
+        out.append(sc.HelpBuilding(
+            id=b.id, name=b.name, neighborhood=b.neighborhood, street=b.street,
+            door_no=b.door_no, latitude=b.latitude, longitude=b.longitude,
+            distance_m=_round10(d), event=EventOut.model_validate(ev),
+            summary=_counts(everyone), help_points=points))
+    return sc.HelpMapOut(radius_m=data.radius_m, buildings=out)
 
 
 # --- olay bildirimi ------------------------------------------------------------------

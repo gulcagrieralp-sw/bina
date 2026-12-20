@@ -37,7 +37,8 @@ algılama sağlayıcısı (AFAD, Kandilli) bağlı değildir ve uygulama bunu a�
 | 7 | Sakin 1 | "Konumumla gönder" açık → "Güvendeyim" | "Sunucuya iletildi · saat · konumla" |
 | 8 | Sakin 2 | "Tehlikedeyim · yardım lazım" (isteğe bağlı not) | Aynı onay |
 | 9 | Yönetici | Canlı yoklama haritası | Isı haritası: kırmızı yardım, yeşil güvende; isimsiz liste |
-| 10 | Yönetici | "Olayı kapat" | Yoklama biter |
+| 10 | Herhangi bir telefon | Açılış ekranında "Yakınımdaki binalar" ya da afet modunda "Yakında yardım isteyenler" | 1 km içinde yardım isteyenler gerçek haritada: kırmızı leke, kat, mesafe. İsim yok |
+| 11 | Yönetici | "Olayı kapat" | Yoklama biter |
 
 Yönetici uygulamayı kapatıp açarsa: giriş yapınca "Bu binayı zaten yönetiyorsun" sorusu çıkar,
 "Haritayı aç" doğrudan canlı haritaya götürür.
@@ -48,9 +49,14 @@ Yönetici uygulamayı kapatıp açarsa: giriş yapınca "Bu binayı zaten yönet
   yoklar ve yerel alarm bildirimi çalar. Bu yalnızca uygulama açıkken ya da kısa süre arka
   plandayken çalışır. Uygulama tamamen kapalıyken çalması için FCM gerekir (`docs/push.md`).
 - **Konum:** Yalnızca kişi "Konumumla gönder" açıkken paylaşılır. Kapalıysa harita binanın
-  kayıtlı konumunu kullanır. Konum yalnızca yönetici ve olay sırasında yetkili ekip görür;
-  sakinler başkalarının konumunu göremez.
+  kayıtlı konumunu kullanır. Yönetici ve olay sırasında yetkili ekip herkesin noktasını görür.
+  Diğer telefonlar yalnızca "yardım lazım" diyenlerin yerini görür (aşağıda: komşu haritası).
 - **Isı haritası:** Yönetici ve ekip haritasında isim, not, telefon ya da sağlık bilgisi yoktur.
+- **Komşu haritası:** Giriş yapmış her telefon (binaya kayıtlı olmasa da) çevresindeki aktif
+  yoklamalarda yalnızca "yardım lazım" diyenlerin yerini ve katını görür. Güvende olanların
+  yeri gösterilmez. Bu bilinçli bir tercih: yardım isteyen kişi konumunu paylaşarak
+  yakındakilerin gelmesini ister. Gerçek kullanımda kötüye kullanıma karşı istek sınırı ve
+  kişinin bu paylaşımı ayrıca onaylaması düşünülmeli.
 - **"Tehlikede (sistem)":** Hiç yanıt gelmeyen kişi belirli bir süre sonra sistem tarafından
   doğrulanmamış uyarı olarak gösterilir. "Enkazda" ya da "mahsur" anlamına gelmez.
 - **Harita karoları:** `tile.openstreetmap.org` kullanım politikası demo / düşük trafik için
